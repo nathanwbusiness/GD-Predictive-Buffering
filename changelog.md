@@ -1,3 +1,13 @@
+# v2.0.0
+A ground-up rewrite. You stay in control, and the mod only steps in when an input would kill you or was clearly early.
+- Cube, ball, UFO, spider, swing, and presses in robot and ship: a press goes straight through if a later click (at any timing) or an orb can still save you. Otherwise it waits for the first tick where you can be saved. If no tick in the window works, it goes through as normal. Letting go before a held press was sent still gives you a tap on that tick.
+- Wave (presses and releases), and releases in robot and ship: the mod works out how long you'd survive for each tick in the window. An input that would kill you waits for the tick that survives longest. An input that's fine goes straight through. An input that only survives with a quick correction waits for a later tick that survives longer, but only if that tick goes through the same opening; if it takes a different route, yours wins.
+- Robot, ship and wave: if you're holding and letting go is the only way to survive, the mod lets go for you on the last tick that still works. It never presses for you.
+- Spam detection is gone.
+- Settings cut down to Enabled, Toggle Hotkey, Buffer Window and Debug Graph. Survival distance, look-ahead time, reaction time, per-mode switches and the old engine are now built in.
+- Buffer Window is in rendered frames, with the time it covers at your FPS shown under the name, capped at half a second.
+- New Debug Graph: dots along your upcoming path for every tick in the window (green survives, red doesn't), plus why the last input was held or sent.
+
 # v1.7.0
 - New fast look-ahead (Fast Look-ahead setting, on by default). The hidden look-ahead player is saved on every tick, the same way practice-mode checkpoints save you, so each candidate tick and each follow-up input starts from its own tick instead of replaying everything before it.
 - Paths that end up in the same spot on the same tick (same height, speed, mode, ground state, button and orbs used) are merged, and their result is reused. A cube press anywhere in mid-air, or two jumps that land on the same block, are now checked once.

@@ -6,9 +6,9 @@
 	},
 	"id": "nathan.predictive-input-buffer",
 	"name": "Predictive Input Buffering",
-	"version": "v1.7.0",
+	"version": "v2.0.0",
 	"developer": "Nathan",
-	"description": "Lets your presses and releases be early: each one waits (within the buffer window) until it is clear, then reaches the game.",
+	"description": "You stay in control: the mod only steps in when an input would get you killed or was clearly early.",
 	"tags": [
 		"gameplay",
 		"utility"
@@ -17,30 +17,20 @@
 		"enabled": {
 			"type": "bool",
 			"name": "Enabled",
-			"description": "Turn the mod on or off. You can also use the toggle hotkey during a level.",
+			"description": "Turn the mod on or off. You can also press the toggle hotkey during a level.",
 			"default": true
 		},
 		"toggle-key": {
 			"type": "keybind",
 			"name": "Toggle Hotkey",
-			"description": "Press during a level to turn buffering on or off.",
+			"description": "Press during a level to turn the mod on or off. A short note in the top-left corner shows the new state and the buffer window.",
 			"default": "F8",
 			"category": "gameplay"
-		},
-		"toggle-notification": {
-			"type": "bool",
-			"name": "Show Toggle Overlay",
-			"description": "Briefly show the status, buffer window and its length in milliseconds in the top-left corner when the hotkey is pressed.",
-			"default": true
-		},
-		"title-lookahead": {
-			"type": "title",
-			"name": "Timing"
 		},
 		"buffer-window": {
 			"type": "int",
 			"name": "Buffer Window",
-			"description": "How early a press or release may be. When you press or let go, the mod checks every tick in this window and sends the change on the first one that is clear. 1 physics tick is about 4.17 ms, so 240 ticks is 1 second.",
+			"description": "How far the mod may move an input, in rendered frames. The time it covers depends on your FPS and is shown under the name. It never goes past half a second.",
 			"default": 16,
 			"min": 1,
 			"max": 240,
@@ -52,159 +42,10 @@
 				"input": true
 			}
 		},
-		"frame-unit": {
-			"type": "string",
-			"name": "Window Unit",
-			"description": "<cg>Physics ticks</c>: GD's fixed 240-per-second simulation steps, so the same number means the same time on every PC.\n<cy>Rendered frames</c>: frames drawn on screen, so the time depends on your FPS.",
-			"default": "Physics ticks",
-			"one-of": [
-				"Physics ticks",
-				"Rendered frames"
-			]
-		},
-		"survival-ticks": {
-			"type": "int",
-			"name": "Survival Check",
-			"description": "How far past each candidate tick (in physics ticks) the hidden player checks whether you survive. It needs to cover a full jump to see spikes you'd land on, about 100 ticks for a cube. Higher costs more CPU on each press and release.",
-			"default": 120,
-			"min": 30,
-			"max": 480,
-			"control": {
-				"slider": true,
-				"slider-step": 10,
-				"arrows": true,
-				"arrow-step": 10,
-				"input": true
-			}
-		},
-		"think-time": {
-			"type": "int",
-			"name": "Max Look-ahead Time",
-			"description": "The most time (in milliseconds) the mod may spend simulating ahead on each press or release, and per frame while a cube-like input is held back. If it runs out, an input that works right away is never held back for it. Raise it (with Survival Check) for more help in busy levels; lower it if clicks lag.",
-			"default": 4,
-			"min": 1,
-			"max": 50,
-			"control": {
-				"slider": true,
-				"slider-step": 1,
-				"arrows": true,
-				"arrow-step": 1,
-				"input": true
-			}
-		},
-		"reaction-ticks": {
-			"type": "int",
-			"name": "Reaction Time",
-			"description": "Wave and ship: how much room an input must leave you, in physics ticks. In wave, a click waits if a later tick in the buffer window gives you more than this much extra room (an early click into a tight gap). In wave and ship, it only goes through if you could still save yourself with your next input at least this many ticks later, or with a press on an orb. Cube-like modes ignore this: there an input only waits if nothing you could do afterwards would save you. Higher waits more often and is safer in tight gaps; lower lets clicks through sooner, e.g. for fast wave spam. 16 ticks is about 67 ms.",
-			"default": 16,
-			"min": 1,
-			"max": 120,
-			"control": {
-				"slider": true,
-				"slider-step": 1,
-				"arrows": true,
-				"arrow-step": 1,
-				"input": true
-			}
-		},
-		"spam-detection": {
+		"debug-graph": {
 			"type": "bool",
-			"name": "Spam Detection",
-			"description": "When you press and let go quickly (spamming), stay out of the way: releases go through right away (the mod never holds longer than you), and presses only wait if they would kill you before you could react. Works in every mode; made for wave spam.",
-			"default": true
-		},
-		"spam-interval": {
-			"type": "int",
-			"name": "Spam Speed",
-			"description": "You count as spamming when your last 4 presses/releases came on average less than this many milliseconds apart. Raise it if spamming isn't detected; lower it if careful play is being treated as spam.",
-			"default": 110,
-			"min": 30,
-			"max": 400,
-			"control": {
-				"slider": true,
-				"slider-step": 10,
-				"arrows": true,
-				"arrow-step": 10,
-				"input": true
-			}
-		},
-		"ship-timing": {
-			"type": "string",
-			"name": "Ship Timing",
-			"description": "<cg>Only near death</c>: in ship, releases always go through right away, and presses only wait if they would kill you before you could react.\n<cy>Full timing</c>: ship uses the same timing as the other modes (presses and releases wait for the clear tick).",
-			"default": "Only near death",
-			"one-of": [
-				"Only near death",
-				"Full timing"
-			]
-		},
-		"title-modes": {
-			"type": "title",
-			"name": "Game Modes",
-			"description": "Turn the mod on or off for each game mode."
-		},
-		"mode-cube": {
-			"type": "bool",
-			"name": "Cube",
-			"description": "Use the mod while in cube mode.",
-			"default": true
-		},
-		"mode-ship": {
-			"type": "bool",
-			"name": "Ship",
-			"description": "Use the mod while in ship mode.",
-			"default": true
-		},
-		"mode-ball": {
-			"type": "bool",
-			"name": "Ball",
-			"description": "Use the mod while in ball mode.",
-			"default": true
-		},
-		"mode-ufo": {
-			"type": "bool",
-			"name": "UFO",
-			"description": "Use the mod while in UFO mode.",
-			"default": true
-		},
-		"mode-wave": {
-			"type": "bool",
-			"name": "Wave",
-			"description": "Use the mod while in wave mode.",
-			"default": true
-		},
-		"mode-robot": {
-			"type": "bool",
-			"name": "Robot",
-			"description": "Use the mod while in robot mode.",
-			"default": true
-		},
-		"mode-spider": {
-			"type": "bool",
-			"name": "Spider",
-			"description": "Use the mod while in spider mode.",
-			"default": true
-		},
-		"mode-swing": {
-			"type": "bool",
-			"name": "Swing",
-			"description": "Use the mod while in swing mode.",
-			"default": true
-		},
-		"title-advanced": {
-			"type": "title",
-			"name": "Advanced"
-		},
-		"fast-lookahead": {
-			"type": "bool",
-			"name": "Fast Look-ahead",
-			"description": "Save the hidden look-ahead player on every tick (like practice-mode checkpoints) and reuse results when two paths end up in the same spot, so the mod can look much further ahead for the same lag. Turn off to go back to the slower v1.6 look-ahead if something seems wrong (and please report it).",
-			"default": true
-		},
-		"debug-log": {
-			"type": "bool",
-			"name": "Debug Log",
-			"description": "Write each press or release to the Geode log: when it was sent, why, and how long the look-ahead took. With Fast Look-ahead on, it also double-checks the fast results and warns if one is wrong.",
+			"name": "Debug Graph",
+			"description": "While you play, draw one dot per tick of the buffer window along your upcoming path: <cg>green</c> where your next input (a press, or a release while you hold) would let you survive, brighter for longer, <cr>red</c> where it wouldn't, grey where the look-ahead ran out of time. The bottom-left corner shows why the mod last held or sent an input, and the same goes to the Geode log. Costs some FPS.",
 			"default": false
 		}
 	}

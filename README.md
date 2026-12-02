@@ -1,6 +1,6 @@
 # Predictive Input Buffering
 
-A [Geode](https://geode-sdk.org) mod for **Geometry Dash 2.2091 (Windows and macOS)** that lets your presses and releases be early: each one waits (within the buffer window) until it is clear, then reaches the game.
+A [Geode](https://geode-sdk.org) mod for **Geometry Dash 2.2091 (Windows and macOS)** that keeps you in control: a hidden copy of your player runs ahead, and the mod only steps in when an input would get you killed or was clearly early.
 
 See [about.md](about.md) for what it does from a player's point of view.
 
