@@ -183,7 +183,7 @@ namespace {
     // so it only looks a short way ahead; a cube jump needs the whole jump
     // and landing.
     int horizonFor(PlayerObject* p) {
-        if (p->m_isDart) return 72;   // 0.3 s
+        if (p->m_isDart) return 144;  // 0.6 s
         if (p->m_isShip) return 96;   // 0.4 s
         return 120;                   // 0.5 s
     }
@@ -233,34 +233,30 @@ namespace {
 
 // ---- route comparison ---------------------------------------------------------
 namespace {
-    // Two input timings take the same route if nothing solid or deadly sits
-    // between their paths while both are alive: they pass the same
-    // obstacles on the same side.
+    // Nathan's rule: two routes are the same if, within 0.25 s after the
+    // later input, they end up at the same height (within a third of a
+    // block) heading the same way. Each route includes the follow-ups it
+    // needs, so "click now, let go quickly, press again" can match "click
+    // later".
     bool sameRoute(look::Engine& e, int a, int b, bool target) {
-        int len = b + e.horizon;
-        sim::seen.clear();
-        look::Trace ta = e.trace(a, target, len);
-        look::Trace tb = e.trace(b, target, len);
-        int n = static_cast<int>(std::min(ta.pos.size(), tb.pos.size()));
-        if (ta.death != kSurvived) n = std::min(n, ta.death);
-        if (tb.death != kSurvived) n = std::min(n, tb.death);
-        std::vector<CCRect> rects;
-        rects.reserve(sim::seen.size());
-        for (auto* o : sim::seen) rects.push_back(o->getObjectRect());
-        sim::seen.clear();
-        for (int u = 0; u < n; ++u) {
-            CCPoint pa = ta.pos[u], pb = tb.pos[u];
-            float lo = std::min(pa.y, pb.y), hi = std::max(pa.y, pb.y);
-            if (hi - lo < 1.f) continue;
-            float x0 = std::min(pa.x, pb.x), x1 = std::max(pa.x, pb.x);
-            for (auto const& r : rects) {
-                if (r.getMaxX() < x0 || r.getMinX() > x1) continue;
-                if (r.getMaxY() <= lo || r.getMinY() >= hi) continue;
-                if (r.containsPoint(pa) || r.containsPoint(pb)) continue;
-                return false;
-            }
+        constexpr int kMeetTicks = 60;
+        constexpr float kMeetY = 10.f;
+        sim::startClock(3000, 4000);
+        std::vector<std::pair<int, int>> actsA, actsB;
+        if (e.plan(a, target, actsA) != Res::Yes) return false;
+        e.plan(b, target, actsB);
+        int len = b + kMeetTicks + 1;
+        auto pa = e.follow(a, target, actsA, len);
+        auto pb = e.follow(b, target, actsB, len);
+        int n = static_cast<int>(std::min(pa.size(), pb.size()));
+        for (int u = std::max(b, 1); u + 1 < n; ++u) {
+            if (std::abs(pa[u].y - pb[u].y) > kMeetY) continue;
+            float da = pa[u + 1].y - pa[u].y, db = pb[u + 1].y - pb[u].y;
+            bool sameWay = (da > 0.01f && db > 0.01f) || (da < -0.01f && db < -0.01f) ||
+                (std::abs(da) <= 0.01f && std::abs(db) <= 0.01f);
+            if (sameWay) return true;
         }
-        return true;
+        return false;
     }
 }
 
@@ -531,11 +527,11 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         }
         if (best < 0) return send(idx, target); // waiting doesn't get you past anything: your timing
         if (!sameRoute(e, 0, best, target)) {
-            note(fmt::format("{} {} sent now: waiting {} tick(s) would take a different route (yours wins)",
+            note(fmt::format("{} {} sent now: waiting {} tick(s) would take a different route (yours wins: they don't end up at the same height within 0.25 s)",
                 modeName(p), what, best));
             return send(idx, target);
         }
-        note(fmt::format("{} {} held {} tick(s): gets past what the early input would hit, same opening; {}",
+        note(fmt::format("{} {} held {} tick(s): gets past what the early input would hit, same route (ends up at the same height); {}",
             modeName(p), what, best, why0));
         hold(idx, target, best, false);
     }

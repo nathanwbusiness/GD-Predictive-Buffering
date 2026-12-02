@@ -199,7 +199,8 @@ namespace look {
     inline constexpr int kMaxFollowUps = 8;  // later clicks a rescue may need
     // How many ticks before a death a follow-up click is tried.
     inline constexpr int kNoEffectTicks = 30;  // an input that changes nothing for this long is "yellow"
-    inline constexpr int kDenseTicks = 40;     // wave: every tick this close to a crash is tried
+    inline constexpr int kDenseTicks = 60;     // wave: every tick this close to a crash is tried
+    inline constexpr int kWaveFollowUps = 16;  // wave needs more clicks over its longer look-ahead
     inline constexpr int kOffsets[] = {1, 2, 3, 5, 7, 10, 14, 19, 25, 32, 40, 50, 62, 76, 92};
     inline constexpr int kPerOrb = 5;        // press timings tried per stretch of orb contact
     inline constexpr int kOrbTries = 10;
@@ -389,6 +390,8 @@ namespace look {
         bool cut = false;          // the last answer was cut short by the time limit
         std::unordered_map<uint64_t, RunEnd> runEnd; // state -> how its no-change run ends
         std::unordered_map<uint64_t, Known> memo; // state -> best result of a full search
+        bool recording = false;                   // plan(): note the follow-ups that work
+        std::vector<std::pair<int, int>> chain;   // (tick, action) of the follow-ups found
 
         // rawHeld (diagnostics): set the hidden player's button state directly
         // instead of pressing it, so starting held can't trigger a jump.
@@ -562,21 +565,27 @@ namespace look {
                     if (!apply(level, t0, c.k, c.act)) { c.death = -1; continue; }
                     c.death = probe(c.k);
                     if (c.death == kSurvived) {
+                        if (recording) chain.push_back({c.k, c.act});
                         for (auto mk : keys) memo[mk] = {kSurvived, kSurvived, depthLeft, end};
                         return kSurvived;
                     }
                 }
                 std::sort(cands.begin(), cands.end(), [](Cand const& a, Cand const& b) { return a.death > b.death; });
+                // A follow-up that crashes sooner on its own can still be the
+                // way out with another click after it (let go, then press
+                // again), so every candidate is searched, longest-lived first.
                 for (auto& c : cands) {
-                    if (c.death <= s) break; // doesn't help
+                    if (c.death < 0) continue;
                     if (sim::overBudget()) { cut = true; break; }
                     if (!apply(level, t0, c.k, c.act)) continue;
+                    if (recording) chain.push_back({c.k, c.act});
                     int r = search(level + 1, c.k, c.k, depthLeft - 1);
                     results.push_back({c.k, r});
                     if (r == kSurvived) {
                         for (auto mk : keys) memo[mk] = {kSurvived, kSurvived, depthLeft, end};
                         return kSurvived;
                     }
+                    if (recording) chain.pop_back();
                     best = std::max(best, r);
                 }
             } else if (depthLeft > 0) {
@@ -622,9 +631,47 @@ namespace look {
             end = d + horizon;
             int t = startAt(d, target, tap);
             if (t < 0) return cut ? Res::Unknown : Res::No;
-            int r = search(1, t, last == INT_MIN ? t : last, kMaxFollowUps);
+            int followUps = sim::player->m_isDart ? kWaveFollowUps : kMaxFollowUps;
+            int r = search(1, t, last == INT_MIN ? t : last, followUps);
             if (r == kSurvived) return Res::Yes;
             return cut ? Res::Unknown : Res::No;
+        }
+
+        // Like savable(), but also returns the follow-ups (tick, action) of a
+        // way out, so the whole route can be traced. Starts a fresh memo so
+        // the route found is complete.
+        Res plan(int d, bool target, std::vector<std::pair<int, int>>& acts) {
+            memo.clear();
+            chain.clear();
+            recording = true;
+            Res r = savable(d, target);
+            recording = false;
+            acts = r == Res::Yes ? chain : std::vector<std::pair<int, int>>{};
+            chain.clear();
+            return r;
+        }
+
+        // Position before each tick (index = tick) of the input on tick d
+        // followed by `acts`, up to `len` ticks or a crash.
+        std::vector<CCPoint> follow(int d, bool target, std::vector<std::pair<int, int>> const& acts, int len) {
+            std::vector<CCPoint> out;
+            if (!has(d)) return out;
+            for (int u = 0; u < d; ++u) out.push_back(basePos[u]);
+            load(levels[0][d]);
+            bool want = target;
+            size_t i = 0;
+            for (int u = d; u < len; ++u) {
+                while (i < acts.size() && acts[i].first <= u) {
+                    want = acts[i].second != 0;
+                    ++i;
+                }
+                // a re-press (action 2) lets go on the tick before
+                bool w = want;
+                if (i < acts.size() && acts[i].second == 2 && acts[i].first == u + 1) w = false;
+                out.push_back(sim::player->getPosition());
+                if (step(w, u) != St::Alive) break;
+            }
+            return out;
         }
 
         // Would the input on tick d leave the path exactly as it is for

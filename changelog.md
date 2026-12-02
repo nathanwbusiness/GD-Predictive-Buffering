@@ -1,3 +1,9 @@
+# v2.1.6
+- Wave: the search for a way out threw away any follow-up click that crashes sooner on its own than doing nothing. Letting go and then pressing again a bit later is often the way through, so the mod showed red where you survive, thought holding was doomed and let go for you into spikes. Every candidate is now searched, longest-lived first.
+- Wave looks ahead 0.6 s instead of 0.3 s, with up to 16 follow-up clicks, and tries every tick in the last 60 before a crash.
+- Same route (Nathan's rule): two input timings take the same route only if, within 0.25 s after the later one, they end up at the same height (within a third of a block) heading the same way. Each route includes the follow-ups it needs, so "click now, let go quickly, press again" matches "click later" and the later click wins. The old rule (no obstacle between the paths) held a release 60 ticks and sent you into ceiling spikes.
+- Moving and rotating objects are still treated as standing still.
+
 # v2.1.5
 - Debug Graph: a third color. Yellow marks ticks where your next input would change nothing (your path stays exactly the same for the next 30 ticks), for example a click in the air with no orb in reach. Green now means the input does something and you can be saved; red means it does something and you can't.
 - Held inputs follow the colors: the mod sends your input on the first green tick in the window; if there is none, on the first yellow tick; if neither, when you clicked. So a click in the air that would do nothing waits for the first tick where it does something and keeps you alive (landing, an orb). Everything else is unchanged.
