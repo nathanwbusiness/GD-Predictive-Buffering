@@ -141,6 +141,31 @@ namespace {
     float g_lastDt = 0.f;
     int g_resetTick = -1000;
     Prediction g_pred;
+
+    // v2.1.2 debug log: how the game applies one of your inputs, tick by tick
+    // (Click Between Steps can apply it partway through a tick).
+    struct InputLog {
+        bool active = false;
+        bool press = false;
+        bool fromTick = false;     // sent while a tick ran (a held input), not between frames
+        int sentTick = 0, sentStep = 0;
+        bool queued = false;
+        int qStep = 0;
+        double qTs = 0, layerTs = 0;
+        bool between = false;
+        int appliedTick = -1, appliedStep = 0;
+        bool appliedInTick = false, appliedBetween = false;
+        CCPoint appliedPos;
+        std::vector<CCPoint> real; // physics position after 0, 1, 2... ticks
+        std::vector<std::string> upd;
+        std::vector<CCPoint> hid;
+    };
+    InputLog g_in;
+    int g_inLogged = 0;
+    bool g_inOrigCmd = false;  // inside the game's own processCommands
+    bool g_inOurCmd = false;   // inside the mod's part of processCommands
+    std::string g_curUpd;      // player updates during the current tick
+    GJBaseGameLayer* g_settingsLogged = nullptr;
     long long g_frameUsedUs = 0; // re-check look-ahead spent this frame
     std::string g_lastWhy;       // debug: the last decision
 
@@ -158,7 +183,7 @@ namespace {
     // so it only looks a short way ahead; a cube jump needs the whole jump
     // and landing.
     int horizonFor(PlayerObject* p) {
-        if (p->m_isDart) return 72;   // 0.3 s
+        if (p->m_isDart) return 144;  // 0.6 s
         if (p->m_isShip) return 96;   // 0.4 s
         return 120;                   // 0.5 s
     }
@@ -208,34 +233,30 @@ namespace {
 
 // ---- route comparison ---------------------------------------------------------
 namespace {
-    // Two input timings take the same route if nothing solid or deadly sits
-    // between their paths while both are alive: they pass the same
-    // obstacles on the same side.
+    // Nathan's rule: two routes are the same if, within 0.25 s after the
+    // later input, they end up at the same height (within a third of a
+    // block) heading the same way. Each route includes the follow-ups it
+    // needs, so "click now, let go quickly, press again" can match "click
+    // later".
     bool sameRoute(look::Engine& e, int a, int b, bool target) {
-        int len = b + e.horizon;
-        sim::seen.clear();
-        look::Trace ta = e.trace(a, target, len);
-        look::Trace tb = e.trace(b, target, len);
-        int n = static_cast<int>(std::min(ta.pos.size(), tb.pos.size()));
-        if (ta.death != kSurvived) n = std::min(n, ta.death);
-        if (tb.death != kSurvived) n = std::min(n, tb.death);
-        std::vector<CCRect> rects;
-        rects.reserve(sim::seen.size());
-        for (auto* o : sim::seen) rects.push_back(o->getObjectRect());
-        sim::seen.clear();
-        for (int u = 0; u < n; ++u) {
-            CCPoint pa = ta.pos[u], pb = tb.pos[u];
-            float lo = std::min(pa.y, pb.y), hi = std::max(pa.y, pb.y);
-            if (hi - lo < 1.f) continue;
-            float x0 = std::min(pa.x, pb.x), x1 = std::max(pa.x, pb.x);
-            for (auto const& r : rects) {
-                if (r.getMaxX() < x0 || r.getMinX() > x1) continue;
-                if (r.getMaxY() <= lo || r.getMinY() >= hi) continue;
-                if (r.containsPoint(pa) || r.containsPoint(pb)) continue;
-                return false;
-            }
+        constexpr int kMeetTicks = 60;
+        constexpr float kMeetY = 10.f;
+        sim::startClock(3000, 4000);
+        std::vector<std::pair<int, int>> actsA, actsB;
+        if (e.plan(a, target, actsA) != Res::Yes) return false;
+        e.plan(b, target, actsB);
+        int len = b + kMeetTicks + 1;
+        auto pa = e.follow(a, target, actsA, len);
+        auto pb = e.follow(b, target, actsB, len);
+        int n = static_cast<int>(std::min(pa.size(), pb.size()));
+        for (int u = std::max(b, 1); u + 1 < n; ++u) {
+            if (std::abs(pa[u].y - pb[u].y) > kMeetY) continue;
+            float da = pa[u + 1].y - pa[u].y, db = pb[u + 1].y - pb[u].y;
+            bool sameWay = (da > 0.01f && db > 0.01f) || (da < -0.01f && db < -0.01f) ||
+                (std::abs(da) <= 0.01f && std::abs(db) <= 0.01f);
+            if (sameWay) return true;
         }
-        return true;
+        return false;
     }
 }
 
@@ -256,9 +277,31 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     }
 
     void setGame(bool down, int idx) {
+        bool watch = idx == 0 && debugGraph() && applies(m_player1) && g_inLogged < 200;
+        if (watch) {
+            if (g_in.active) flushInput();
+            g_in = InputLog{};
+            g_in.active = true;
+            g_in.press = down;
+            g_in.fromTick = g_inOurCmd;
+            g_in.sentTick = g_tick;
+            g_in.sentStep = m_currentStep;
+            g_in.real.push_back(m_player1->getPosition());
+        }
+        size_t before = m_queuedButtons.size();
         g_injecting = true;
         GJBaseGameLayer::handleButton(down, kJumpButton, idx == 0);
         g_injecting = false;
+        if (watch) {
+            if (m_queuedButtons.size() > before) {
+                auto const& c = m_queuedButtons.back();
+                g_in.queued = true;
+                g_in.qStep = c.m_step;
+                g_in.qTs = c.m_timestamp;
+            }
+            g_in.layerTs = m_timestamp;
+            g_in.between = m_isBetweenSteps;
+        }
         g_buf[idx].gdHeld = down;
         ++g_inputSerial;
     }
@@ -360,7 +403,15 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         if (!e.ok) return send(idx, true);
         bool tap = !b.realHeld;
         int maxD = std::min(window, e.baseEnd);
+        // Green first (does something and you can be saved), then yellow (does
+        // nothing at all), then your own timing.
+        auto plain = e.trace(0, e.startHeld, maxD + look::kNoEffectTicks + 1).pos;
+        int yellow = -1;
         for (int d = 0; d <= maxD; ++d) {
+            if (e.inputChangesNothing(d, true, tap, plain, look::kNoEffectTicks)) {
+                if (yellow < 0) yellow = d;
+                continue;
+            }
             Res r = e.savable(d, true, tap);
             if (r == Res::Yes) {
                 if (d == 0) return send(idx, true);
@@ -376,7 +427,13 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 return startRecheck(idx, true, window);
             }
         }
-        note(fmt::format("{} press sent now: no tick in the window survives", modeName(p)));
+        if (yellow > 0) {
+            note(fmt::format("{} press held {} tick(s): no tick in the window survives, a click there changes nothing",
+                modeName(p), yellow));
+            return hold(idx, true, yellow, true);
+        }
+        note(fmt::format("{} press sent now: {}", modeName(p),
+            yellow == 0 ? "no green tick in the window, and a click now changes nothing" : "no tick in the window survives"));
         send(idx, true);
     }
 
@@ -454,6 +511,14 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         }
         if (s0 == Res::No) {
             if (best < 0) {
+                auto plain = e.trace(0, e.startHeld, maxD + look::kNoEffectTicks + 1).pos;
+                for (int d = 1; d <= maxD; ++d) {
+                    if (e.inputChangesNothing(d, target, false, plain, look::kNoEffectTicks)) {
+                        note(fmt::format("{} {} held {} tick(s): no tick in the window survives, an input there changes nothing; {}",
+                            modeName(p), what, d, why0));
+                        return hold(idx, target, d, false);
+                    }
+                }
                 note(fmt::format("{} {} sent now: no tick in the window survives; {}", modeName(p), what, why0));
                 return send(idx, target);
             }
@@ -462,11 +527,11 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         }
         if (best < 0) return send(idx, target); // waiting doesn't get you past anything: your timing
         if (!sameRoute(e, 0, best, target)) {
-            note(fmt::format("{} {} sent now: waiting {} tick(s) would take a different route (yours wins)",
+            note(fmt::format("{} {} sent now: waiting {} tick(s) would take a different route (yours wins: they don't end up at the same height within 0.25 s)",
                 modeName(p), what, best));
             return send(idx, target);
         }
-        note(fmt::format("{} {} held {} tick(s): gets past what the early input would hit, same opening; {}",
+        note(fmt::format("{} {} held {} tick(s): gets past what the early input would hit, same route (ends up at the same height); {}",
             modeName(p), what, best, why0));
         hold(idx, target, best, false);
     }
@@ -492,11 +557,16 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 } else if (keepRoom >= 0) {
                     int relRoom = e.room(0, false);
                     if (relRoom == kSurvived) {
-                        Res keep = e.has(1) ? e.savable(1, true, false, 0) : Res::No;
-                        release = keep == Res::No;
+                        // Only on the last tick it works: if letting go one
+                        // tick later still survives on its own, wait.
+                        int laterRoom = e.has(1) ? e.room(1, false) : 0;
+                        if (laterRoom >= 0 && laterRoom != kSurvived) {
+                            Res keep = e.has(1) ? e.savable(1, true, false, 0) : Res::No;
+                            release = keep == Res::No;
+                        }
                         if (release && debugGraph()) {
                             e.trace(0, true, e.horizon);
-                            info = fmt::format("holding crashes after {} ticks{}", keepRoom, deathInfo());
+                            info = fmt::format("holding crashes after {} ticks{}; letting go a tick later crashes too", keepRoom, deathInfo());
                         }
                     } else if (relRoom >= 0) {
                         b.holdOkUntil = g_tick + 2; // letting go doesn't clearly save you either
@@ -543,6 +613,18 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         syncLayer();
         ++g_tick;
+        g_inOurCmd = true;
+        if (debugGraph() && g_settingsLogged != this) {
+            g_settingsLogged = this;
+            log::info("PIB setting: Click Between Steps {}, click on steps {}",
+                m_clickBetweenSteps ? "on" : "off", m_clickOnSteps ? "on" : "off");
+        }
+        if (g_in.active) {
+            g_in.upd.push_back(g_curUpd.empty() ? "-" : g_curUpd);
+            g_in.real.push_back(m_player1 ? m_player1->getPosition() : CCPoint{});
+            if (g_in.real.size() >= 8) flushInput();
+        }
+        g_curUpd.clear();
         if (debugGraph()) {
             g_stats.steps[fmt::format("{} x dt {:.4f}{}", g_updatesSinceCmd, g_lastDt, isHalfTick ? " half" : "")]++;
             g_updatesSinceCmd = 0;
@@ -573,7 +655,32 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             drawDebugGraph();
             g_frameUsedUs = 0; // a new frame starts
         }
+        g_inOurCmd = false;
+        g_inOrigCmd = true;
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
+        g_inOrigCmd = false;
+    }
+
+    void flushInput() {
+        auto& in = g_in;
+        in.active = false;
+        ++g_inLogged;
+        std::string real, hid, upd;
+        for (size_t i = 1; i < in.real.size(); ++i)
+            real += fmt::format(" ({:.2f},{:.2f})", in.real[i].x - in.real[i - 1].x, in.real[i].y - in.real[i - 1].y);
+        for (size_t i = 1; i < in.hid.size() && i < in.real.size(); ++i)
+            hid += fmt::format(" ({:.2f},{:.2f})", in.hid[i].x - in.hid[i - 1].x, in.hid[i].y - in.hid[i - 1].y);
+        for (auto const& u : in.upd) upd += " [" + u + "]";
+        std::string start = in.hid.empty() ? "none" :
+            fmt::format("{:.2f},{:.2f} vs yours {:.2f},{:.2f}", in.hid[0].x, in.hid[0].y, in.real[0].x, in.real[0].y);
+        std::string applied = in.appliedTick < 0 ? "not seen" : fmt::format(
+            "{} tick(s) after sending, at step {}, {}, between steps {}, at {:.2f},{:.2f}",
+            in.appliedTick - in.sentTick, in.appliedStep, in.appliedInTick ? "inside the tick" : "outside a tick",
+            in.appliedBetween, in.appliedPos.x, in.appliedPos.y);
+        log::info("PIB input: {} sent {} at tick {} step {}; queued {} (step {}, time {:.5f}, layer time {:.5f}, between steps {}); "
+            "applied {}; your moves per tick:{}; hidden moves:{}; hidden start {}; player updates per tick:{}",
+            in.press ? "press" : "release", in.fromTick ? "during a tick" : "between frames", in.sentTick, in.sentStep,
+            in.queued ? "yes" : "no", in.qStep, in.qTs, in.layerTs, in.between, applied, real, hid, start, upd);
     }
 
     // ---- debug log self-check ------------------------------------------------------
@@ -626,13 +733,15 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             if (e.ok) {
                 look::Trace tr = e.trace(0, held, h);
                 pr.pos[0] = std::move(tr.pos);
+                if (g_in.active && g_in.hid.empty()) g_in.hid = pr.pos[0];
                 pr.death = tr.death;
                 pr.killer = deathInfo();
             }
         }
         {
-            look::Engine e(this, p, !held, 1, h);
-            if (e.ok && e.has(1)) pr.pos[1] = e.trace(1, held, h).pos;
+            // the same path stepped straight through, without loading a snapshot
+            look::Engine e(this, p, held, h - 1, h);
+            if (e.ok) pr.pos[1] = e.basePos;
         }
         {
             look::Engine e(this, p, held, 0, h, true);
@@ -649,7 +758,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         st.lastLog = g_tick;
         std::string steps;
         for (auto const& [k, n] : st.steps) steps += fmt::format(" [{}: {}]", k, n);
-        log::info("PIB stats: {} predictions; matched 10 ticks: as-is {}, one tick late {}, no re-press {}; "
+        log::info("PIB stats: {} predictions; matched 10 ticks: as-is {}, without reloading {}, no re-press {}; "
             "off on the first tick: {}, {}, {}; node position differs from physics position {}/{}; "
             "player updates per tick:{}",
             st.predictions, st.matched[0], st.matched[1], st.matched[2],
@@ -661,7 +770,8 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     // ---- debug graph -------------------------------------------------------------
     // One dot per tick in the buffer window, along your upcoming path: green
     // where your next input (a press, or a release if you're holding) would
-    // let you survive, brighter for longer; red where it wouldn't; grey
+    // let you survive, brighter for longer; red where it wouldn't; yellow
+    // where a click would change nothing (in the air, no orb); grey
     // while not checked yet. Each frame checks only new ticks (3 ms at most)
     // and keeps the rest, so the dots fill in within a few frames.
     void drawDebugGraph() {
@@ -707,10 +817,18 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 std::erase_if(gc.color, [](auto const& kv) { return kv.first < g_tick; });
                 std::erase_if(gc.pos, [](auto const& kv) { return kv.first < g_tick; });
                 int n = std::min(e.baseEnd, static_cast<int>(e.basePos.size()) - 1);
+                std::vector<CCPoint> plain; // your path with no input, for the yellow check
+                bool needPlain = false;
+                for (int d = 0; d <= n; ++d) if (!gc.color.count(g_tick + d)) needPlain = true;
+                if (needPlain) plain = e.trace(0, b.gdHeld, n + look::kNoEffectTicks + 1).pos;
                 for (int d = 0; d <= n; ++d) {
                     int abs = g_tick + d;
                     gc.pos[abs] = e.basePos[d];
                     if (gc.color.count(abs) || sim::overBudget()) continue;
+                    if (e.inputChangesNothing(d, target, false, plain, look::kNoEffectTicks)) {
+                        gc.color[abs] = {1.f, 0.85f, 0.1f, 0.9f}; // yellow: an input here changes nothing
+                        continue;
+                    }
                     int room = e.room(d, target);
                     Res r = room == kSurvived ? Res::Yes : (room < 0 ? Res::Unknown : e.savable(d, target));
                     if (r == Res::Yes) {
@@ -793,11 +911,39 @@ class $modify(PIBPlayer, PlayerObject) {
     void update(float dt) {
         // Learn the step size the game really uses, for the hidden player.
         if (!sim::running && this != sim::player && dt > 0.f && m_gameLayer && this == m_gameLayer->m_player1) {
-            sim::stepDt = dt;
+            // A click with Click Between Steps on gets a short update of its
+            // own; the hidden player keeps the normal step size.
+            static float lastDt = 0.f;
+            if (dt == lastDt) sim::stepDt = dt;
+            lastDt = dt;
             ++g_updatesSinceCmd;
             g_lastDt = dt;
+            if (g_in.active) {
+                if (!g_curUpd.empty()) g_curUpd += " ";
+                g_curUpd += fmt::format("{:.4f}{}", dt, g_inOrigCmd ? "" : " outside");
+            }
         }
         PlayerObject::update(dt);
+    }
+
+    // Debug log: when the game really applies your input to you.
+    void noteApplied(PlayerButton button, bool press) {
+        if (sim::running || sim::isSim(this) || button != PlayerButton::Jump) return;
+        if (!g_in.active || g_in.appliedTick >= 0 || g_in.press != press) return;
+        if (!m_gameLayer || this != m_gameLayer->m_player1) return;
+        g_in.appliedTick = g_tick;
+        g_in.appliedStep = m_gameLayer->m_currentStep;
+        g_in.appliedInTick = g_inOrigCmd;
+        g_in.appliedBetween = m_gameLayer->m_isBetweenSteps;
+        g_in.appliedPos = getPosition();
+    }
+    bool pushButton(PlayerButton button) {
+        noteApplied(button, true);
+        return PlayerObject::pushButton(button);
+    }
+    bool releaseButton(PlayerButton button) {
+        noteApplied(button, false);
+        return PlayerObject::releaseButton(button);
     }
 
     void ringJump(RingObject* ring, bool skipCheck) {

@@ -1,3 +1,27 @@
+# v2.1.6
+- Wave: the search for a way out threw away any follow-up click that crashes sooner on its own than doing nothing. Letting go and then pressing again a bit later is often the way through, so the mod showed red where you survive, thought holding was doomed and let go for you into spikes. Every candidate is now searched, longest-lived first.
+- Wave looks ahead 0.6 s instead of 0.3 s, with up to 16 follow-up clicks, and tries every tick in the last 60 before a crash.
+- Same route (Nathan's rule): two input timings take the same route only if, within 0.25 s after the later one, they end up at the same height (within a third of a block) heading the same way. Each route includes the follow-ups it needs, so "click now, let go quickly, press again" matches "click later" and the later click wins. The old rule (no obstacle between the paths) held a release 60 ticks and sent you into ceiling spikes.
+- Moving and rotating objects are still treated as standing still.
+
+# v2.1.5
+- Debug Graph: a third color. Yellow marks ticks where your next input would change nothing (your path stays exactly the same for the next 30 ticks), for example a click in the air with no orb in reach. Green now means the input does something and you can be saved; red means it does something and you can't.
+- Held inputs follow the colors: the mod sends your input on the first green tick in the window; if there is none, on the first yellow tick; if neither, when you clicked. So a click in the air that would do nothing waits for the first tick where it does something and keeps you alive (landing, an orb). Everything else is unchanged.
+- Wave: when checking whether a later click can still save you, the mod tried later clicks only at a few spaced-out ticks before the crash (1, 2, 3, 5, 7, 10, 14...), so it missed exact timings that tight gaps need. It wrongly concluded nothing works, sent inputs as "no tick survives", and let go for you too early. It now tries every tick in the 40 ticks before the crash, closest first.
+- Letting go for you now only happens on the last tick it works: if letting go one tick later still survives, the mod waits. Before, a weak search could make it let go 60 to 70 ticks before the crash.
+
+# v2.1.4
+- Windows only for now: the macOS build is no longer made.
+- Fixed the main cause of the bad wave decisions: whenever the look-ahead rewound the hidden player to a moment where the button was held, it forgot the button was held, so a held wave went down instead of up. Every "what if I keep holding" check was wrong, which led to "no tick survives", needless waits and rescue releases into spikes. The hidden player now presses again after each rewind (with orbs out of reach) and keeps the rest of its press state.
+- With Click Between Steps on, a click gets a short half-length update of its own. The hidden player used that short step for the whole look-ahead afterwards, moving at half speed. It now keeps the normal step size.
+- Debug log: the second comparison now runs the hidden player straight through without rewinding, to confirm the fix.
+
+# v2.1.3
+- Diagnostics fix: v2.1.2 compared the game's sampled camera position, which only updates once per frame, so its path checks were wrong. Back to the player's real per-tick position. The per-input log now shows how far you and the hidden player move on each tick after an input, so a click applied partway through a tick shows up directly.
+
+# v2.1.2
+- More diagnostics for the drift between the hidden player and you. The v2.1.1 log ruled out a simple one-tick timing error and pointed at the game's Click Between Steps option, which applies a click partway through a physics tick. With Debug Graph on, the log now shows for each input: whether Click Between Steps is on, which step the game queued it for, when it was really applied, how far you and the hidden player moved on each tick after it, and the size of each player update.
+
 # v2.1.1
 - Diagnostics for the wave problems found in the Dénouement replay. The log showed that the hidden player's path left the real one within 1 to 3 ticks after nearly every input (by about 2 units), so its predictions were off from the start. With Debug Graph on, the log now compares three versions of the hidden player against your real path: the current one, one where your input lands a tick later, and one that doesn't press the button again when starting held. It also counts how many times the game moves your player per tick and with what step size. A summary is written every 10 seconds of play.
 - Right after a spawn or respawn, the mod stays out of the way for 10 ticks. The hidden player kept dying on spikes that overlap the spawn point, which the game ignores.

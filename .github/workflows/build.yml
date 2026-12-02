@@ -16,9 +16,6 @@ jobs:
           - name: Windows
             os: windows-latest
             target: Win64
-          - name: macOS
-            os: macos-latest
-            target: MacOS
 
     name: ${{ matrix.config.name }}
     runs-on: ${{ matrix.config.os }}
@@ -47,3 +44,16 @@ jobs:
         with:
           name: Build Output
           path: ${{ steps.build.outputs.build-output }}
+
+      # Prints the packaged mod as base64 in the job log, so a build can be
+      # installed from the log when artifact downloads are blocked.
+      - name: Print build for install (claude branches only)
+        if: startsWith(github.ref, 'refs/heads/claude/')
+        shell: bash
+        run: |
+          for f in "${{ steps.build.outputs.build-output }}"/*.geode; do
+            echo "PIBFILE $(basename "$f") $(sha256sum "$f" | cut -d' ' -f1)"
+            base64 -w0 "$f" | fold -w 50000 | sed 's/^/PIBB64 /'
+            echo
+            echo "PIBEND"
+          done
