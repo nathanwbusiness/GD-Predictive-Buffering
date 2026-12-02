@@ -6,7 +6,7 @@
 	},
 	"id": "nathan.predictive-input-buffer",
 	"name": "Predictive Input Buffering",
-	"version": "v1.6.1",
+	"version": "v1.6.2",
 	"developer": "Nathan",
 	"description": "Lets your presses and releases be early: each one waits (within the buffer window) until it is clear, then reaches the game.",
 	"tags": [
@@ -80,7 +80,7 @@
 		"think-time": {
 			"type": "int",
 			"name": "Max Look-ahead Time",
-			"description": "The most time (in milliseconds) the mod may spend simulating ahead on each press or release. If it runs out, it uses what it found so far, or lets the input straight through, so busy levels don't lag when you click. Lower means less lag but less help in busy levels. Survival Check and Buffer Window also make each click cheaper when lowered.",
+			"description": "The most time (in milliseconds) the mod may spend simulating ahead on each press or release, and per frame while a cube-like input is held back. If it runs out, an input that works right away is never held back for it. Raise it (with Survival Check) for more help in busy levels; lower it if clicks lag.",
 			"default": 4,
 			"min": 1,
 			"max": 50,

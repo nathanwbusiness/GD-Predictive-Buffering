@@ -57,6 +57,11 @@ namespace {
         bool changedThisTick = false;// we already changed the button this tick
         int changes[4] = {};         // ticks of your last real presses/releases, oldest first
         int nChanges = 0;
+        // Cube-like modes re-check a held-back input on every tick instead of
+        // picking its tick up front (see PIBGameLayer::recheck).
+        bool incremental = false;
+        int waited = 0;              // ticks it has been held back
+        int bestEnd = 0;             // latest death (in ticks from the press) seen so far
     };
 
     PlayerBuffer g_buf[2];
@@ -104,7 +109,7 @@ namespace {
     }
 
     void clearPending() {
-        for (auto& b : g_buf) { b.pending = false; b.changedThisTick = false; }
+        for (auto& b : g_buf) { b.pending = false; b.incremental = false; b.changedThisTick = false; }
     }
 
     // ---- game modes ---------------------------------------------------------
@@ -139,16 +144,26 @@ namespace sim {
     // soft deadline no new runs start; past the hard one a run is abandoned
     // (timedOut) and the input simply goes through.
     using Clock = std::chrono::steady_clock;
-    Clock::time_point softDeadline, hardDeadline;
+    Clock::time_point softDeadline, hardDeadline, clockStart;
     bool timedOut = false;
+    int cutAt = INT_MAX;            // tick a timed-out run stopped on
+    // Time spent re-checking held-back inputs this frame (see recheck), so
+    // checking every tick never adds up to a lag spike.
+    Clock::duration frameUsed{};
+    Clock::time_point lastTickEnd{};
 
-    void startClock(int ms) {
+    // softUs: no new runs start after this. hardUs: a run is abandoned.
+    void startClock(int softUs, int hardUs) {
         auto now = Clock::now();
-        softDeadline = now + std::chrono::microseconds(ms * 1000);
-        hardDeadline = now + std::chrono::microseconds(ms * 2000);
+        clockStart = now;
+        softDeadline = now + std::chrono::microseconds(softUs);
+        hardDeadline = now + std::chrono::microseconds(hardUs);
         timedOut = false;
+        cutAt = INT_MAX;
         stepsUsed = 0;
     }
+    void startClock(int ms) { startClock(ms * 1000, ms * 2000); }
+    Clock::duration elapsed() { return Clock::now() - clockStart; }
     bool overBudget() {
         return timedOut || stepsUsed >= kStepBudget || Clock::now() > softDeadline;
     }
@@ -249,7 +264,7 @@ namespace sim {
             player->update(stepDt);
             gl->checkCollisions(player, stepDt, false);
             ++stepsUsed;
-            if ((t & 7) == 7 && Clock::now() > hardDeadline) { timedOut = true; break; }
+            if ((t & 7) == 7 && Clock::now() > hardDeadline) { timedOut = true; cutAt = t; break; }
             if (died) { result = t; break; }
             if (unknown) break; // can't see past this: count it as surviving
             if (player->m_touchingRings && player->m_touchingRings->count() > 0) orbTicks.push_back(t);
@@ -398,14 +413,13 @@ namespace {
     // on an orb at any timing (a fresh press if you're holding into it, e.g. a
     // black orb right after a yellow one). With `orbsOnly`, only orb presses
     // are tried.
-    Outcome salvage(Ctx& ctx, int d, bool target, int horizon, int reaction, bool orbsOnly) {
-        sim::Schedule sched(d + horizon, ctx.startHeld);
-        holdFrom(sched, d, target);
+    //
+    // salvageFrom starts from a schedule that was already run (it died at s,
+    // touching orbs on `orbs`), whose last input was on tick `last`.
+    Outcome salvageFrom(Ctx& ctx, sim::Schedule sched, int s, std::vector<int> orbs, int firstRing,
+                        int last, int reaction, bool orbsOnly) {
         Outcome out;
-        int s = ctx.survival(sched);
-        out.firstRing = ctx.firstRing;
-        std::vector<int> orbs = ctx.orbs;
-        int last = d;
+        out.firstRing = firstRing;
         int maxRepairs = orbsOnly ? kMaxOrbRepairs : kMaxRepairs;
         for (int i = 0; i < maxRepairs && s != kSurvived; ++i) {
             std::vector<std::pair<int, bool>> tries; // tick, on an orb
@@ -434,6 +448,8 @@ namespace {
                     continue;
                 }
                 int s2 = ctx.survival(sc);
+                // Cut off by the time limit before getting past the old death: no news.
+                if (sim::timedOut && s2 == kSurvived && sim::cutAt <= s) s2 = s;
                 if (s2 > best) { best = s2; bestK = k; bestSched = std::move(sc); bestOrbs = ctx.orbs; }
                 if (best == kSurvived) break;
             }
@@ -446,6 +462,13 @@ namespace {
         }
         out.death = s;
         return out;
+    }
+
+    Outcome salvage(Ctx& ctx, int d, bool target, int horizon, int reaction, bool orbsOnly) {
+        sim::Schedule sched(d + horizon, ctx.startHeld);
+        holdFrom(sched, d, target);
+        int s = ctx.survival(sched);
+        return salvageFrom(ctx, std::move(sched), s, ctx.orbs, ctx.firstRing, d, reaction, orbsOnly);
     }
 
     // Picks the delay (in ticks) for a press/release.
@@ -497,11 +520,23 @@ namespace {
             return d <= limit;
         };
         auto room = [&](int d) { return res[d].death == kSurvived ? horizon : res[d].death - d; };
-        auto savable = [&](int d) {
-            if (res[d].death == kSurvived) return true;
-            if (sim::overBudget()) return false;
-            return salvage(ctx, d, target, horizon, reaction, false).death == kSurvived;
+        // Savable after tick d? -1 = not checked yet (ran out of time), 0 = no, 1 = yes.
+        std::vector<signed char> sav;
+        auto check = [&](int d) -> int {
+            if (res[d].death == kSurvived) return 1;
+            if (static_cast<int>(sav.size()) <= d) sav.resize(d + 1, -1);
+            if (sav[d] < 0 && !sim::overBudget())
+                sav[d] = salvage(ctx, d, target, horizon, reaction, false).death == kSurvived;
+            return sav[d];
         };
+        auto savable = [&](int d) { return check(d) == 1; };
+
+        // Sending now is checked first, so running out of time can never make
+        // the mod hold back an input that works right away. A later tick is
+        // only used once it's proven savable too; otherwise the input is sent
+        // now (or if it couldn't be checked).
+        known(0);
+        bool nowSafe = check(0) != 0;
 
         int bestD = -1;
         bool orb = false;
@@ -522,7 +557,9 @@ namespace {
         bool clear = bestD >= 0;
         if (!clear) {
             bestD = 0;
-            for (int d = 1; d < static_cast<int>(res.size()); ++d) if (beats(res[d], res[bestD])) bestD = d;
+            // Only when sending now is sure to kill you: use the tick that does best.
+            if (!nowSafe)
+                for (int d = 1; d < static_cast<int>(res.size()); ++d) if (beats(res[d], res[bestD])) bestD = d;
         }
         if (sim::timedOut) {
             // A single run hit the time limit: the results can't be trusted, so
@@ -541,6 +578,45 @@ namespace {
                 res[bestD].presses, sim::stepsUsed);
         }
         return bestD;
+    }
+
+    // Cube-like modes: is there any way to survive if the change is sent on
+    // the next tick? Follow-up inputs may come on any later tick. `end` is
+    // when the plain runs (a tap / holding on) die, to tell whether waiting
+    // is still helping. Never interferes when unsure: a run cut off by the
+    // time limit before it died counts as surviving.
+    struct NowCheck { bool ok = false; int end = 0; };
+
+    NowCheck checkNow(GJBaseGameLayer* gl, PlayerObject* p, PlayerObject* other,
+                      bool startHeld, bool target, int softUs) {
+        int horizon = survivalTicks();
+        sim::startClock(softUs, softUs + thinkMs() * 1000);
+        Ctx ctx{gl, p, other, startHeld, {}};
+        NowCheck r;
+
+        struct Start { sim::Schedule sc; int s; std::vector<int> orbs; int ring; };
+        std::vector<Start> starts;
+        auto start = [&](sim::Schedule sc) {
+            int s = ctx.survival(sc);
+            r.end = std::max(r.end, s);
+            if (s == kSurvived) r.ok = true;
+            starts.push_back({std::move(sc), s, ctx.orbs, ctx.firstRing});
+        };
+        // A tap first: it leaves the most room for follow-ups, and in these
+        // modes how long you hold rarely matters. Then holding on.
+        if (target) {
+            sim::Schedule tap(horizon, 0);
+            tap[0] = 1;
+            start(std::move(tap));
+        }
+        if (!r.ok && !sim::overBudget()) start(sim::Schedule(horizon, target));
+        // Then follow-up inputs, starting from the run that lived longest.
+        std::sort(starts.begin(), starts.end(), [](Start const& a, Start const& b) { return a.s > b.s; });
+        for (auto& st : starts) {
+            if (r.ok || sim::overBudget()) break;
+            r.ok = salvageFrom(ctx, st.sc, st.s, st.orbs, st.ring, 0, 1, false).death == kSurvived;
+        }
+        return r;
     }
 }
 
@@ -636,6 +712,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             if (b.target == down) return;        // already on its way
             if (b.target && !down) return;       // a tap: the press still lands, then the release is timed
             b.pending = false;                   // pressed again while a release was held back:
+            b.incremental = false;
             return;                              // the game still sees it held
         }
         if (down == b.gdHeld) return;
@@ -643,11 +720,23 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         decide(idx, p, down);
     }
 
-    void decide(int idx, PlayerObject* p, bool target) {
-        auto& b = g_buf[idx];
-        // In dual mode without 2-player, one button moves both players.
+    // In dual mode without 2-player, one button moves both players.
+    PlayerObject* otherFor(int idx) {
         bool shared = idx == 0 && m_gameState.m_isDualMode &&
             !(m_levelSettings && m_levelSettings->m_twoPlayerMode);
+        return shared ? m_player2 : nullptr;
+    }
+
+    void send(int idx, bool target) {
+        auto& b = g_buf[idx];
+        b.pending = false;
+        b.incremental = false;
+        setGame(target, idx);
+        b.changedThisTick = true;
+    }
+
+    void decide(int idx, PlayerObject* p, bool target) {
+        auto& b = g_buf[idx];
         // While you spam, and in ship (by default), you're correcting all the
         // time, so the mod stays out of the way: a release always goes through
         // right away (it never holds longer than you), and a press only waits
@@ -663,16 +752,58 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         // survive exists, it goes through right away.
         bool cubeLike = !p->m_isShip && !p->m_isDart;
         Style style = cubeLike ? Style::AnyWay : nearDeathOnly ? Style::NearDeath : Style::Clear;
-        int d = (!target && (nearDeathOnly || !holdMatters)) ? 0
-            : bestDelay(this, p, shared ? m_player2 : nullptr, b, target, style);
-        if (d == 0) {
-            setGame(target, idx);
-            b.changedThisTick = true;
-        } else {
+        if (!target && (nearDeathOnly || !holdMatters)) return send(idx, target);
+
+        if (style == Style::AnyWay) {
+            // Only "now" is checked here; if it can't be saved, the input is
+            // re-checked on each following tick (recheck). That spreads the
+            // look-ahead over several ticks instead of one big spike.
+            NowCheck now = checkNow(this, p, otherFor(idx), b.gdHeld, target, thinkMs() * 1000);
+            if (now.ok) return send(idx, target);
             b.pending = true;
+            b.incremental = true;
             b.target = target;
-            b.wait = d;
+            b.wait = windowTicks();
+            b.waited = 0;
+            b.bestEnd = now.end;
+            if (debugLog()) log::info("PIB: {} held back (would die {} tick(s) later, no way out found; {} steps)",
+                target ? "press" : "release", now.end, sim::stepsUsed);
+            return;
         }
+
+        int d = bestDelay(this, p, otherFor(idx), b, target, style);
+        if (d == 0) return send(idx, target);
+        b.pending = true;
+        b.incremental = false;
+        b.target = target;
+        b.wait = d;
+    }
+
+    // A held-back cube-like input, once per tick: sent as soon as you can
+    // survive after it, once waiting stops helping (the best moment has
+    // passed: you would now die sooner than before), or when the buffer
+    // window ends. The look-ahead shares Max Look-ahead Time per frame; a tick
+    // with none left waits for the next one.
+    void recheck(int idx, PlayerObject* p) {
+        auto& b = g_buf[idx];
+        ++b.waited;
+        char const* why = nullptr;
+        if (--b.wait <= 0) {
+            why = "buffer window ended";
+        } else {
+            auto left = std::chrono::microseconds(thinkMs() * 1000) -
+                std::chrono::duration_cast<std::chrono::microseconds>(sim::frameUsed);
+            if (left.count() <= 0) return;
+            NowCheck now = checkNow(this, p, otherFor(idx), b.gdHeld, b.target, static_cast<int>(left.count()));
+            sim::frameUsed += sim::elapsed();
+            int end = now.end == kSurvived ? kSurvived : now.end + b.waited;
+            if (now.ok) why = "savable now";
+            else if (end < b.bestEnd) why = "no way out found, waiting stopped helping";
+            else b.bestEnd = end;
+        }
+        if (!why) return;
+        if (debugLog()) log::info("PIB: {} sent {} tick(s) late ({})", b.target ? "press" : "release", b.waited, why);
+        send(idx, b.target);
     }
 
     // ---- 2. the hidden player only touches what we can simulate --------------
@@ -702,6 +833,8 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         syncLayer();
         ++g_tick;
+        // Ticks within a frame run back to back; a gap means a new frame.
+        if (sim::Clock::now() - sim::lastTickEnd > std::chrono::milliseconds(3)) sim::frameUsed = {};
         for (int idx = 0; idx < 2; ++idx) {
             auto& b = g_buf[idx];
             auto* p = playerFor(idx);
@@ -713,17 +846,16 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 continue;
             }
             if (b.pending) {
-                if (--b.wait <= 0) {
-                    b.pending = false;
-                    setGame(b.target, idx);
-                    b.changedThisTick = true;
-                }
+                if (b.incremental) recheck(idx, p);
+                else if (--b.wait <= 0) send(idx, b.target);
                 continue;
             }
             // e.g. you let go while a tapped press was waiting: time the release now
             if (b.realHeld != b.gdHeld) decide(idx, p, b.realHeld);
         }
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
+        if (isLastTick) sim::frameUsed = {}; // a new frame starts
+        sim::lastTickEnd = sim::Clock::now();
     }
 };
 
