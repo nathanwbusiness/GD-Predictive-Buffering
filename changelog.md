@@ -1,3 +1,8 @@
+# v1.4.0
+- New timing model: when you press or let go, the change reaches the game on the tick within the buffer window that keeps you alive longest (earliest tick on ties). Early presses wait for the best tick; early releases extend the hold to the best tick.
+- The mod no longer cuts a hold short, and never makes up a press you did not make.
+- Settings: Buffer Window (1–240, default 16) and Survival Check (30–480, default 120) replace Lookahead Frames.
+
 # v1.3.1
 - Fix a jump sometimes getting through one tick too early: the rule now compares against holding up to 12 ticks (50 ms) later, not just the next tick.
 
