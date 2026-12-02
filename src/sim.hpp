@@ -1,0 +1,587 @@
+#pragma once
+// The hidden look-ahead player and the engine that runs it ahead of you.
+//
+// sim::     the hidden PlayerObject itself: created off screen, a copy of
+//           your player, stepped through the game's own movement and
+//           collision code. Its touches never change the level (see the
+//           hooks in main.cpp).
+// look::    Engine: one decision's look-ahead. It saves the hidden player on
+//           every tick (practice-checkpoint style snapshots) so any input
+//           timing can start from its own tick, merges paths that reach the
+//           same state, and answers three questions:
+//             room(d)      how long you last if the input lands on tick d and
+//                          you do nothing else
+//             savable(d)   can a later click (any timing, or an orb) still
+//                          save you if the input lands on tick d?
+//             trace(d)     the path itself, for comparing routes
+
+#include <Geode/Geode.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <climits>
+#include <cstring>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+using namespace geode::prelude;
+
+namespace sim {
+    inline constexpr int kSurvived = INT_MAX;
+
+    inline PlayerObject* player = nullptr;
+    inline CCLayer* holder = nullptr;  // parent for the hidden player; never on screen
+    inline GJBaseGameLayer* owner = nullptr;
+    inline bool running = false;
+    inline bool died = false;
+    inline bool unknown = false;       // touched something we don't simulate (portal, coin...)
+    inline float stepDt = 0.25f;       // overwritten with the game's real step size
+    inline PlayerObject* source = nullptr; // the real player being simulated
+    inline std::vector<GameObject*> used;  // orbs/pads the hidden player used
+    inline int curTick = 0;
+    inline std::vector<int> ringUses;  // ticks the hidden player jumped off an orb
+
+    // While tracing a route: solids and hazards near the hidden player.
+    inline bool collect = false;
+    inline std::unordered_set<GameObject*> seen;
+
+    // ---- time limit -------------------------------------------------------
+    using Clock = std::chrono::steady_clock;
+    inline Clock::time_point softDeadline, hardDeadline, clockStart;
+    inline bool timedOut = false;
+    inline int steps = 0;
+    inline constexpr int kStepCap = 40000;
+
+    // softUs: no new runs start after this. hardUs: a run is abandoned.
+    inline void startClock(long long softUs, long long hardUs) {
+        auto now = Clock::now();
+        clockStart = now;
+        softDeadline = now + std::chrono::microseconds(softUs);
+        hardDeadline = now + std::chrono::microseconds(hardUs);
+        timedOut = false;
+        steps = 0;
+    }
+    inline long long elapsedUs() {
+        return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - clockStart).count();
+    }
+    inline bool overBudget() {
+        return timedOut || steps >= kStepCap || Clock::now() > softDeadline;
+    }
+
+    inline void destroy() {
+        if (player) { player->removeFromParent(); player->release(); }
+        if (holder) holder->release();
+        player = nullptr; holder = nullptr; owner = nullptr;
+        running = false;
+    }
+
+    inline bool ensure(GJBaseGameLayer* gl) {
+        if (player && owner == gl) return true;
+        destroy();
+        holder = CCLayer::create();
+        holder->retain();
+        // The last argument ("in a PlayLayer") must be false: true counts the
+        // hidden player's jumps through PlayLayer, which crashes in the editor
+        // and inflates the level's jump stats.
+        player = PlayerObject::create(1, 1, gl, holder, false);
+        if (!player) { holder->release(); holder = nullptr; return false; }
+        player->retain();
+        holder->addChild(player);
+        player->setVisible(false);
+        owner = gl;
+        return true;
+    }
+
+    inline bool isSim(PlayerObject* p) { return running && p && p == player; }
+    inline bool wasUsed(GameObject* o) { return std::find(used.begin(), used.end(), o) != used.end(); }
+
+    inline void copyState(PlayerObject* real) {
+        player->copyAttributes(real);
+        player->m_isDead = false;
+        player->setPosition(real->getPosition());
+        player->m_position = real->m_position;
+        player->m_yVelocity = real->m_yVelocity;
+        player->m_isOnGround = real->m_isOnGround;
+        player->m_isUpsideDown = real->m_isUpsideDown;
+        player->m_vehicleSize = real->m_vehicleSize;
+        player->m_playerSpeed = real->m_playerSpeed;
+        player->m_isShip = real->m_isShip;
+        player->m_isBird = real->m_isBird;
+        player->m_isBall = real->m_isBall;
+        player->m_isDart = real->m_isDart;
+        player->m_isRobot = real->m_isRobot;
+        player->m_isSpider = real->m_isSpider;
+        player->m_isSwing = real->m_isSwing;
+        player->m_isPlatformer = real->m_isPlatformer;
+    }
+
+    enum class Kind { Ignore, Keep, Stop };
+
+    inline Kind classify(GameObject* o) {
+        switch (o->m_objectType) {
+            case GameObjectType::Solid:
+            case GameObjectType::Hazard:
+            case GameObjectType::AnimatedHazard:
+            case GameObjectType::Slope:
+            case GameObjectType::Breakable:
+            case GameObjectType::YellowJumpPad:
+            case GameObjectType::PinkJumpPad:
+            case GameObjectType::GravityPad:
+            case GameObjectType::RedJumpPad:
+            case GameObjectType::SpiderPad:
+            case GameObjectType::YellowJumpRing:
+            case GameObjectType::PinkJumpRing:
+            case GameObjectType::GravityRing:
+            case GameObjectType::GreenRing:
+            case GameObjectType::DropRing:
+            case GameObjectType::RedJumpRing:
+            case GameObjectType::CustomRing:
+            case GameObjectType::DashRing:
+            case GameObjectType::GravityDashRing:
+            case GameObjectType::SpiderOrb:
+                return Kind::Keep;
+
+            case GameObjectType::InverseGravityPortal:
+            case GameObjectType::NormalGravityPortal:
+            case GameObjectType::GravityTogglePortal:
+            case GameObjectType::ShipPortal:
+            case GameObjectType::CubePortal:
+            case GameObjectType::BallPortal:
+            case GameObjectType::UfoPortal:
+            case GameObjectType::WavePortal:
+            case GameObjectType::RobotPortal:
+            case GameObjectType::SpiderPortal:
+            case GameObjectType::SwingPortal:
+            case GameObjectType::InverseMirrorPortal:
+            case GameObjectType::NormalMirrorPortal:
+            case GameObjectType::RegularSizePortal:
+            case GameObjectType::MiniSizePortal:
+            case GameObjectType::DualPortal:
+            case GameObjectType::SoloPortal:
+            case GameObjectType::TeleportPortal:
+            case GameObjectType::TeleportOrb:
+            case GameObjectType::SecretCoin:
+            case GameObjectType::UserCoin:
+            case GameObjectType::Collectible:
+                return Kind::Stop;
+
+            default:
+                return Kind::Ignore;
+        }
+    }
+
+    // Objects that can block a route (for telling routes apart).
+    inline bool isObstacle(GameObject* o) {
+        switch (o->m_objectType) {
+            case GameObjectType::Solid:
+            case GameObjectType::Hazard:
+            case GameObjectType::AnimatedHazard:
+            case GameObjectType::Slope:
+                return true;
+            default:
+                return false;
+        }
+    }
+}
+
+namespace look {
+    using sim::kSurvived;
+
+    enum class Res { No, Yes, Unknown };
+
+    inline constexpr int kHorizon = 150;     // ticks after an input that count as "survived"
+    inline constexpr int kMaxFollowUps = 8;  // later clicks a rescue may need
+    // How many ticks before a death a follow-up click is tried.
+    inline constexpr int kOffsets[] = {1, 2, 3, 5, 7, 10, 14, 19, 25, 32, 40, 50, 62, 76, 92};
+    inline constexpr int kPerOrb = 5;        // press timings tried per stretch of orb contact
+    inline constexpr int kOrbTries = 10;
+
+    struct Snap {
+        PlayerCheckpoint* cp = nullptr;
+        bool held = false;
+        size_t used = 0, rings = 0;
+        std::vector<CCObject*> touching;
+    };
+
+    enum class St { Alive, Died, Unknown, Timeout };
+
+    inline bool heldNow = false;
+    inline std::vector<std::vector<Snap>> levels; // snapshot buffers, one per search depth (0 = base path)
+
+    inline Snap& snapAt(int level, int i) {
+        if (static_cast<int>(levels.size()) <= level) levels.resize(level + 1);
+        auto& v = levels[level];
+        if (static_cast<int>(v.size()) <= i) v.resize(i + 1);
+        return v[i];
+    }
+
+    inline void releaseSnaps() {
+        for (auto& v : levels) for (auto& s : v) if (s.cp) s.cp->release();
+        levels.clear();
+    }
+
+    inline void save(Snap& s) {
+        if (!s.cp) {
+            s.cp = new PlayerCheckpoint(); // starts with one reference, ours
+            if (!s.cp->init()) { s.cp->release(); s.cp = nullptr; return; }
+        }
+        sim::player->saveToCheckpoint(s.cp);
+        s.held = heldNow;
+        s.used = sim::used.size();
+        s.rings = sim::ringUses.size();
+        s.touching.clear();
+        if (auto* arr = sim::player->m_touchingRings)
+            for (unsigned i = 0; i < arr->count(); ++i) s.touching.push_back(arr->objectAtIndex(i));
+    }
+
+    inline void load(Snap const& s) {
+        auto* p = sim::player;
+        p->loadFromCheckpoint(s.cp);
+        p->m_isDead = false;
+        p->m_holdingButtons[static_cast<int>(PlayerButton::Jump)] = s.held;
+        heldNow = s.held;
+        sim::used.resize(s.used);
+        sim::ringUses.resize(s.rings);
+        if (auto* arr = p->m_touchingRings) {
+            arr->removeAllObjects();
+            for (auto* o : s.touching) arr->addObject(o);
+        }
+        sim::died = false;
+        sim::unknown = false;
+    }
+
+    inline void setButton(bool want) {
+        if (want == heldNow) return;
+        if (want) sim::player->pushButton(PlayerButton::Jump);
+        else sim::player->releaseButton(PlayerButton::Jump);
+        heldNow = want;
+    }
+
+    inline St step(bool want, int t) {
+        sim::curTick = t;
+        setButton(want);
+        sim::player->update(sim::stepDt);
+        sim::owner->checkCollisions(sim::player, sim::stepDt, false);
+        ++sim::steps;
+        if ((sim::steps & 7) == 0 && sim::Clock::now() > sim::hardDeadline) {
+            sim::timedOut = true;
+            return St::Timeout;
+        }
+        if (sim::died) return St::Died;
+        if (sim::unknown) return St::Unknown;
+        return St::Alive;
+    }
+
+    inline bool touchingOrb() {
+        return sim::player->m_touchingRings && sim::player->m_touchingRings->count() > 0;
+    }
+
+    template <class T> uint64_t bitsOf(T v) {
+        uint64_t out = 0;
+        std::memcpy(&out, &v, sizeof(T) < sizeof(out) ? sizeof(T) : sizeof(out));
+        return out;
+    }
+
+    // Everything that decides the hidden player's future on tick t.
+    inline uint64_t stateKey(int t) {
+        auto* p = sim::player;
+        uint64_t h = 0xcbf29ce484222325ull;
+        auto mix = [&](uint64_t v) { h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2); };
+        mix(static_cast<uint64_t>(t));
+        mix(bitsOf(p->m_position.x));
+        mix(bitsOf(p->m_position.y));
+        mix(bitsOf(p->m_yVelocity));
+        mix(bitsOf(p->m_vehicleSize));
+        mix(bitsOf(p->m_playerSpeed));
+        uint64_t f = 0;
+        int i = 0;
+        for (bool b : {heldNow, p->m_isOnGround, p->m_isUpsideDown, p->m_isShip, p->m_isBird, p->m_isBall,
+                       p->m_isDart, p->m_isRobot, p->m_isSpider, p->m_isSwing, p->m_isDashing,
+                       p->m_jumpBuffered, p->m_touchingGround, p->m_isOnSlope, p->m_ringJumpedSincePress,
+                       p->m_statePreJump})
+            f |= static_cast<uint64_t>(b) << i++;
+        f |= static_cast<uint64_t>(p->m_stateJumpBuffered) << 20;
+        mix(f);
+        mix(p->m_touchingRings ? p->m_touchingRings->count() : 0);
+        mix(p->m_usedRings.size());
+        for (auto* o : sim::used) mix(reinterpret_cast<uintptr_t>(o));
+        return h;
+    }
+
+    // Press timings on orbs strictly between lo and hi.
+    inline std::vector<int> orbCandidates(std::vector<int> orbs, int lo, int hi) {
+        std::sort(orbs.begin(), orbs.end());
+        orbs.erase(std::unique(orbs.begin(), orbs.end()), orbs.end());
+        std::vector<int> out;
+        for (size_t i = 0; i < orbs.size() && static_cast<int>(out.size()) < kOrbTries;) {
+            size_t j = i;
+            while (j + 1 < orbs.size() && orbs[j + 1] == orbs[j] + 1) ++j;
+            int a = std::max(orbs[i], lo + 1), z = std::min(orbs[j], hi - 1);
+            for (int m = 0; a <= z && m < kPerOrb; ++m) {
+                int k = a + (z - a) * m / (kPerOrb - 1);
+                if (out.empty() || out.back() != k) out.push_back(k);
+            }
+            i = j + 1;
+        }
+        if (static_cast<int>(out.size()) > kOrbTries) out.resize(kOrbTries);
+        return out;
+    }
+
+    struct Trace {
+        std::vector<CCPoint> pos; // position before each tick, from tick 0
+        int death = kSurvived;
+    };
+
+    struct Known { int best; int death; int depth; };
+
+    // One decision's look-ahead. Holds the hidden player from construction
+    // to destruction. The base path is "you don't change anything": the
+    // button stays as the game has it now.
+    struct Engine {
+        bool ok = false;
+        bool startHeld = false;
+        int baseEnd = -1;          // last tick with a base snapshot
+        int baseDeath = kSurvived; // the base path dies here
+        std::vector<CCPoint> basePos;
+        int end = 0;               // ticks past this count as surviving
+        bool cut = false;          // the last answer was cut short by the time limit
+        std::unordered_map<uint64_t, int> runEnd; // state -> tick its no-change run dies
+        std::unordered_map<uint64_t, Known> memo; // state -> best result of a full search
+
+        Engine(GJBaseGameLayer* gl, PlayerObject* p, bool held, int window) : startHeld(held) {
+            if (!p || !sim::ensure(gl)) return;
+            sim::copyState(p);
+            sim::running = true;
+            sim::died = false;
+            sim::unknown = false;
+            sim::source = p;
+            sim::used.clear();
+            sim::ringUses.clear();
+            heldNow = false;
+            if (held) setButton(true);
+            if (auto* arr = sim::player->m_touchingRings) {
+                arr->removeAllObjects();
+                if (p->m_touchingRings) arr->addObjectsFromArray(p->m_touchingRings);
+            }
+            ok = true;
+            // One horizon for every question this engine answers, so results
+            // from different input ticks can be merged and compared.
+            end = window + kHorizon;
+            for (int u = 0; u <= window; ++u) {
+                save(snapAt(0, u));
+                basePos.push_back(sim::player->getPosition());
+                baseEnd = u;
+                St st = step(held, u);
+                if (st == St::Died) { baseDeath = u; break; }
+                if (st != St::Alive) break;
+            }
+        }
+        ~Engine() {
+            if (!ok) return;
+            setButton(false);
+            sim::used.clear();
+            sim::source = nullptr;
+            sim::collect = false;
+            sim::running = false;
+        }
+        Engine(Engine const&) = delete;
+        Engine& operator=(Engine const&) = delete;
+
+        uint64_t memoKey(uint64_t k, int last, int u) {
+            int cooldown = std::max(0, last + 1 - u);
+            return k ^ (static_cast<uint64_t>(cooldown) * 0x9e3779b97f4a7c15ull);
+        }
+
+        // Puts the hidden player on tick d with the input applied. With
+        // `tap`, the button is pressed for one tick and let go. Returns the
+        // tick the next step starts on, or -1 if it died during the tap.
+        int startAt(int d, bool target, bool tap) {
+            load(levels[0][d]);
+            setButton(target);
+            if (!tap) return d;
+            St st = step(true, d);
+            if (st == St::Died) return -1;
+            if (st == St::Timeout) { cut = true; return -1; }
+            setButton(false);
+            return d + 1;
+        }
+
+        // A follow-up from a snapshot buffer: restores tick k and sets the
+        // button. act: 0 let go, 1 press, 2 holding into an orb (let go a
+        // tick, press it fresh).
+        bool apply(int level, int t0, int k, int act) {
+            if (act == 2) {
+                if (k - 1 < t0) return false;
+                load(levels[level][k - 1 - t0]);
+                if (step(false, k - 1) != St::Alive) return false;
+                setButton(true);
+                return true;
+            }
+            load(levels[level][k - t0]);
+            setButton(act == 1);
+            return true;
+        }
+
+        // The no-change run from here (tick t): the tick it dies, or kSurvived.
+        // -1 if cut off by the time limit.
+        int probe(int t) {
+            std::vector<uint64_t> keys;
+            int death = kSurvived;
+            bool held = heldNow;
+            for (int u = t; u < end; ++u) {
+                uint64_t k = stateKey(u);
+                auto it = runEnd.find(k);
+                if (it != runEnd.end()) { death = it->second; break; }
+                keys.push_back(k);
+                St st = step(held, u);
+                if (st == St::Died) { death = u; break; }
+                if (st == St::Timeout) { cut = true; return -1; }
+                if (st == St::Unknown) break;
+            }
+            for (auto k : keys) runEnd[k] = death;
+            return death;
+        }
+
+        // Full search from the current state (tick t0, last input on `last`).
+        // Returns kSurvived or the latest death reached.
+        int search(int level, int t0, int last, int depthLeft) {
+            bool held = heldNow;
+            int n = 0, s = kSurvived, tail = -1, mergeAt = INT_MAX;
+            std::vector<int> orbs;
+            std::vector<uint64_t> keys, plain;
+            for (int u = t0; u < end; ++u) {
+                uint64_t k = stateKey(u);
+                uint64_t mk = memoKey(k, last, u);
+                auto it = memo.find(mk);
+                if (it != memo.end() && (it->second.best == kSurvived || it->second.depth >= depthLeft)) {
+                    mergeAt = u; tail = it->second.best; s = it->second.death;
+                    break;
+                }
+                save(snapAt(level, n++));
+                keys.push_back(mk);
+                plain.push_back(k);
+                St st = step(held, u);
+                if (st == St::Died) { s = u; break; }
+                if (st == St::Timeout) { cut = true; s = u; break; }
+                if (st == St::Unknown) break;
+                if (touchingOrb()) orbs.push_back(u);
+            }
+            if (!cut) for (auto k : plain) runEnd[k] = s;
+            if (tail == kSurvived || (tail < 0 && s == kSurvived)) {
+                for (auto mk : keys) memo[mk] = {kSurvived, kSurvived, depthLeft};
+                return kSurvived;
+            }
+            int best = std::max(s, tail);
+            std::vector<std::pair<int, int>> results; // tick, best from that follow-up
+
+            int stop = std::min(s, mergeAt); // candidates before this have snapshots
+            if (depthLeft > 0 && !sim::overBudget()) {
+                struct Cand { int k; int act; int death; };
+                std::vector<Cand> cands;
+                auto add = [&](int k, int act) {
+                    if (k < t0 || k >= stop) return;
+                    if (act == 2 && k - 1 <= last) return;
+                    for (auto& c : cands) if (c.k == k && c.act == act) return;
+                    cands.push_back({k, act, 0});
+                };
+                int lo = last + 1;
+                for (int off : kOffsets) {
+                    int k = s - off;
+                    if (k < lo) break;
+                    add(k, held ? 0 : 1);
+                }
+                add(lo, held ? 0 : 1);
+                for (int k : orbCandidates(orbs, last, stop)) {
+                    bool heldThen = levels[level][k - t0].held;
+                    add(k, heldThen ? 2 : 1);
+                }
+                // Plain runs first, then search the ones that live longer, best first.
+                for (auto& c : cands) {
+                    if (sim::overBudget()) { cut = true; break; }
+                    if (!apply(level, t0, c.k, c.act)) { c.death = -1; continue; }
+                    c.death = probe(c.k);
+                    if (c.death == kSurvived) {
+                        for (auto mk : keys) memo[mk] = {kSurvived, kSurvived, depthLeft};
+                        return kSurvived;
+                    }
+                }
+                std::sort(cands.begin(), cands.end(), [](Cand const& a, Cand const& b) { return a.death > b.death; });
+                for (auto& c : cands) {
+                    if (c.death <= s) break; // doesn't help
+                    if (sim::overBudget()) { cut = true; break; }
+                    if (!apply(level, t0, c.k, c.act)) continue;
+                    int r = search(level + 1, c.k, c.k, depthLeft - 1);
+                    results.push_back({c.k, r});
+                    if (r == kSurvived) {
+                        for (auto mk : keys) memo[mk] = {kSurvived, kSurvived, depthLeft};
+                        return kSurvived;
+                    }
+                    best = std::max(best, r);
+                }
+            } else if (depthLeft > 0) {
+                cut = true;
+            }
+            if (!cut) {
+                // A search from a later tick on this path only has the follow-ups after it.
+                std::sort(results.begin(), results.end());
+                int suffix = std::max(s, tail);
+                size_t j = results.size();
+                for (int i = static_cast<int>(keys.size()) - 1; i >= 0; --i) {
+                    int u = t0 + i;
+                    while (j > 0 && results[j - 1].first >= u) suffix = std::max(suffix, results[--j].second);
+                    memo[keys[i]] = {suffix, s, depthLeft};
+                }
+            }
+            return best;
+        }
+
+        bool has(int d) const { return ok && d >= 0 && d <= baseEnd; }
+
+        // How long you last (ticks after d) if the input lands on tick d and
+        // nothing else happens. kSurvived = to the end of the horizon.
+        // -1 = unknown (time limit).
+        int room(int d, bool target, bool tap = false) {
+            if (!has(d)) return -1;
+            cut = false;
+            int t = startAt(d, target, tap);
+            if (t < 0) return cut ? -1 : 0;
+            int death = probe(t);
+            if (death < 0) return -1;
+            return death == kSurvived ? kSurvived : death - d;
+        }
+
+        // Can you still be saved (by later clicks at any timing, or orbs)
+        // if the input lands on tick d? With `last`, the earliest follow-up
+        // is last + 1 (defaults to the tick after the input).
+        Res savable(int d, bool target, bool tap = false, int last = INT_MIN) {
+            if (!has(d)) return Res::No;
+            cut = false;
+            if (sim::overBudget()) return Res::Unknown;
+            int t = startAt(d, target, tap);
+            if (t < 0) return cut ? Res::Unknown : Res::No;
+            int r = search(1, t, last == INT_MIN ? t : last, kMaxFollowUps);
+            if (r == kSurvived) return Res::Yes;
+            return cut ? Res::Unknown : Res::No;
+        }
+
+        // The path with the input on tick d and nothing else, `len` ticks
+        // long, collecting the obstacles it passes near.
+        Trace trace(int d, bool target, int len) {
+            Trace tr;
+            if (!has(d)) return tr;
+            for (int u = 0; u < d; ++u) tr.pos.push_back(basePos[u]);
+            load(levels[0][d]);
+            setButton(target);
+            sim::collect = true;
+            for (int u = d; u < len; ++u) {
+                tr.pos.push_back(sim::player->getPosition());
+                St st = step(target, u);
+                if (st == St::Died) { tr.death = u; break; }
+                if (st != St::Alive) break;
+            }
+            sim::collect = false;
+            return tr;
+        }
+    };
+}
