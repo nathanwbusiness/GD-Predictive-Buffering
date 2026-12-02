@@ -12,13 +12,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        config:
-          - name: Windows
-            os: windows-latest
-            target: Win64
-          - name: macOS
-            os: macos-latest
-            target: MacOS
+        # Test pushes to claude/ branches build Windows only (macOS runner
+        # minutes count 10x); pull requests and other branches build both.
+        config: ${{ fromJSON((github.event_name == 'push' && startsWith(github.ref, 'refs/heads/claude/')) && '[{"name":"Windows","os":"windows-latest","target":"Win64"}]' || '[{"name":"Windows","os":"windows-latest","target":"Win64"},{"name":"macOS","os":"macos-latest","target":"MacOS"}]') }}
 
     name: ${{ matrix.config.name }}
     runs-on: ${{ matrix.config.os }}
