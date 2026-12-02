@@ -5,7 +5,7 @@ A ground-up rewrite. You stay in control, and the mod only steps in when an inpu
 - Robot, ship and wave: if you're holding and letting go is the only way to survive, the mod lets go for you on the last tick that still works. It never presses for you.
 - Spam detection is gone.
 - Settings cut down to Enabled, Toggle Hotkey, Buffer Window and Debug Graph. Survival distance, look-ahead time, reaction time, per-mode switches and the old engine are now built in.
-- Buffer Window is in rendered frames, with the time it covers at your FPS shown under the name, capped at half a second.
+- Buffer Window is in physics ticks, with the time it covers shown under the name: 1 to 120 ticks (up to half a second), 16 ticks (about 67 ms) by default.
 - New Debug Graph: dots along your upcoming path for every tick in the window (green survives, red doesn't), plus why the last input was held or sent.
 
 # v1.7.0

@@ -68,25 +68,14 @@ namespace {
     bool enabled()    { return setting<bool>("enabled"); }
     bool debugGraph() { return setting<bool>("debug-graph"); }
 
-    // The buffer window is set in rendered frames; the time it covers
-    // depends on your FPS, capped at half a second.
-    double frameMs() {
-        double interval = CCDirector::get()->getAnimationInterval();
-        if (!(interval > 0.0)) interval = 1.0 / 60.0;
-        return interval * 1000.0;
-    }
-    int maxFrames() { return std::max(1, static_cast<int>(std::floor(500.0 / frameMs() + 1e-6))); }
-    int windowFrames(int raw) { return std::clamp(raw, 1, maxFrames()); }
-    int windowFrames() { return windowFrames(static_cast<int>(setting<int64_t>("buffer-window"))); }
-    int windowTicks() {
-        return std::max(1, static_cast<int>(std::lround(windowFrames() * frameMs() / kTickMs)));
-    }
+    // The buffer window is set in physics ticks (GD's fixed 240 per second
+    // steps), so it covers the same time on every PC: 1 tick to half a second.
+    constexpr int kMaxWindowTicks = 120;
+    int windowTicks(int raw) { return std::clamp(raw, 1, kMaxWindowTicks); }
+    int windowTicks() { return windowTicks(static_cast<int>(setting<int64_t>("buffer-window"))); }
     std::string windowText(int raw) {
-        int f = windowFrames(raw);
-        double ms = f * frameMs();
-        std::string out = fmt::format("{} {} = {:.1f} ms", f, f == 1 ? "frame" : "frames", ms);
-        if (f < raw) out += " (max)";
-        return out;
+        int t = windowTicks(raw);
+        return fmt::format("{} {} = {:.1f} ms", t, t == 1 ? "tick" : "ticks", t * kTickMs);
     }
 
     // ---- per-player input state ----------------------------------------------
@@ -681,7 +670,7 @@ class $modify(PIBEditorLayer, LevelEditorLayer) {
 };
 
 // ---- toggle overlay -------------------------------------------------------------
-// Short top-left text, e.g. "PIB: Enabled | 16 frames = 66.7 ms".
+// Short top-left text, e.g. "PIB: Enabled | 16 ticks = 66.7 ms".
 namespace {
     constexpr int kOverlayTag = 0x50494200;
     constexpr int kWindowLabelTag = 0x50494203;
@@ -724,7 +713,7 @@ $on_mod(Loaded) {
         return true;
     });
 
-    // Buffer Window: show the time it covers at your FPS beside the slider.
+    // Buffer Window: show the time it covers beside the slider.
     SettingNodeValueChangeEventV3(Mod::get(), "buffer-window").listen([](SettingNodeV3* node, bool) {
         if (!node) return false;
         auto* n = static_cast<SettingValueNodeV3<IntSettingV3>*>(node);

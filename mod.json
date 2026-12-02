@@ -30,10 +30,10 @@
 		"buffer-window": {
 			"type": "int",
 			"name": "Buffer Window",
-			"description": "How far the mod may move an input, in rendered frames. The time it covers depends on your FPS and is shown under the name. It never goes past half a second.",
+			"description": "How far the mod may move an input, in physics ticks (GD's fixed 240 per second steps, so the same on every PC). The time it covers is shown under the name. 16 ticks is about 67 ms; the most is 120 ticks, half a second.",
 			"default": 16,
 			"min": 1,
-			"max": 240,
+			"max": 120,
 			"control": {
 				"slider": true,
 				"slider-step": 1,

@@ -22,7 +22,7 @@ In robot, ship and wave, if you're holding and letting go is the only way to sur
 
 ## Settings
 - **Enabled**, and **Toggle Hotkey** (F8) to switch it on or off during a level.
-- **Buffer Window**: how far an input may be moved, in rendered frames. The time it covers at your FPS is shown under the name, up to half a second.
+- **Buffer Window**: how far an input may be moved, in physics ticks (240 per second, the same on every PC). The time it covers is shown under the name. Default 16 ticks (about 67 ms), up to 120 ticks (half a second).
 - **Debug Graph**: dots along your upcoming path for each tick in the window, green where your next input would survive and red where it wouldn't, plus a note in the bottom-left corner saying why the mod last held or sent an input.
 
 Platformer levels, and dual mode where one button moves both players, are left alone.
