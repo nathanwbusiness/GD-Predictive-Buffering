@@ -5,7 +5,7 @@ Stops you from jumping too early or holding too long, without ever pressing for 
 ## How it works
 Every physics tick while you're holding jump, the mod runs a hidden copy of your player ahead through the game's own physics and asks: *if I hold for this one tick and then let go, do I die?*
 
-- If you'd die, and waiting one more tick would keep you alive longer, the game doesn't see your button on this tick.
+- If you'd die, and doing the same a few ticks later (up to 12 ticks, 50 ms) would keep you alive longer, the game doesn't see your button on this tick.
 - Otherwise your hold goes through as normal.
 
 So on a frame-perfect triple spike you can press a little early and keep holding: the jump only happens on the first tick that clears it. In a wave, holding too long into a spike ceiling gets cut off at the last safe tick. A press on an orb that would throw you into spikes is ignored.
