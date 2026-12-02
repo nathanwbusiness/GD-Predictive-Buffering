@@ -130,9 +130,11 @@ namespace sim {
         destroy();
         holder = CCLayer::create();
         holder->retain();
-        // The last argument tells the player it's in a real level (PlayLayer);
-        // in the editor it must be false, like the editor's own players.
-        player = PlayerObject::create(1, 1, gl, holder, typeinfo_cast<PlayLayer*>(gl) != nullptr);
+        // The last argument ("in a PlayLayer") makes jumps count toward the
+        // level's stats through PlayLayer, which crashes in the editor (no
+        // PlayLayer there) and would inflate your jump count in levels. The
+        // editor's own players use false and move the same way.
+        player = PlayerObject::create(1, 1, gl, holder, false);
         if (!player) { holder->release(); holder = nullptr; return false; }
         player->retain();
         holder->addChild(player);

@@ -1,5 +1,6 @@
 # v1.5.3
-- Fix a crash when playtesting in the level editor: the hidden look-ahead player was set up as if it were in a normal level.
+- Fix a crash when playtesting in the level editor: the hidden look-ahead player's jumps were counted through the level (PlayLayer), which doesn't exist in the editor.
+- The hidden player's jumps no longer add to the level's jump count in normal levels either.
 - The mod now works in editor playtests too. There, hazards don't kill you, so a hit on the hidden player counts as its death.
 
 # v1.5.2
