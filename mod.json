@@ -6,7 +6,7 @@
 	},
 	"id": "nathan.predictive-input-buffer",
 	"name": "Predictive Input Buffering",
-	"version": "v1.5.0",
+	"version": "v1.5.2",
 	"developer": "Nathan",
 	"description": "Lets your presses and releases be early: each one waits (within the buffer window) until it is clear, then reaches the game.",
 	"tags": [
