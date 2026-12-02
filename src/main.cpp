@@ -32,9 +32,7 @@
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
-#include <Geode/modify/GameObject.hpp>
-#include <Geode/modify/EffectGameObject.hpp>
-#include <Geode/modify/RingObject.hpp>
+#include <Geode/modify/EnhancedGameObject.hpp>
 
 #include <climits>
 #include <cmath>
@@ -400,9 +398,9 @@ namespace {
         return Class::hasBeenActivatedByPlayer(p);                               \
     }
 
-class $modify(PIBGameObject, GameObject) { PIB_ACTIVATION_HOOKS(GameObject) };
-class $modify(PIBEffectObject, EffectGameObject) { PIB_ACTIVATION_HOOKS(EffectGameObject) };
-class $modify(PIBRingObject, RingObject) { PIB_ACTIVATION_HOOKS(RingObject) };
+// EnhancedGameObject is the base of orbs and pads (RingObject/EffectGameObject)
+// and holds their per-player "used" state.
+class $modify(PIBEnhancedObject, EnhancedGameObject) { PIB_ACTIVATION_HOOKS(EnhancedGameObject) };
 
 class $modify(PIBGameLayer, GJBaseGameLayer) {
     PlayerObject* playerFor(int idx) {
