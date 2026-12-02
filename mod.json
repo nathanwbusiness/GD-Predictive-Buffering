@@ -1,0 +1,67 @@
+{
+	"geode": "6.1.0",
+	"gd": {
+		"win": "2.2091"
+	},
+	"id": "nathan.predictive-input-buffer",
+	"name": "Predictive Input Buffering",
+	"version": "v1.0.0",
+	"developer": "Nathan",
+	"description": "Remembers jump presses made a few frames too early and fires them the moment they would work.",
+	"tags": ["gameplay", "utility"],
+	"settings": {
+		"enabled": {
+			"type": "bool",
+			"name": "Enabled",
+			"description": "Turn input buffering on or off. You can also use the toggle hotkey during a level.",
+			"default": true
+		},
+		"buffer-frames": {
+			"type": "int",
+			"name": "Buffer Window",
+			"description": "How long an early press is remembered. If you press jump while the player can't act (in the air, before an orb), the press is replayed as soon as it can act, as long as that happens within this many frames.",
+			"default": 6,
+			"min": 2,
+			"max": 32,
+			"control": {
+				"slider": true,
+				"slider-step": 1,
+				"arrows": true,
+				"arrow-step": 1,
+				"input": true
+			}
+		},
+		"frame-unit": {
+			"type": "string",
+			"name": "Window Unit",
+			"description": "<cg>Physics ticks</c>: GD's fixed 240-per-second simulation steps, so the same number means the same time on every PC.\n<cy>Rendered frames</c>: frames drawn on screen, so the time depends on your FPS.",
+			"default": "Physics ticks",
+			"one-of": ["Physics ticks", "Rendered frames"]
+		},
+		"buffer-ground": {
+			"type": "bool",
+			"name": "Buffer Ground Jumps",
+			"description": "Buffer presses made just before landing (cube, robot, ball, spider).",
+			"default": true
+		},
+		"buffer-orbs": {
+			"type": "bool",
+			"name": "Buffer Orb Presses",
+			"description": "Buffer presses made just before reaching an orb.",
+			"default": true
+		},
+		"toggle-key": {
+			"type": "keybind",
+			"name": "Toggle Hotkey",
+			"description": "Press during a level to turn buffering on or off.",
+			"default": "F8",
+			"category": "gameplay"
+		},
+		"toggle-notification": {
+			"type": "bool",
+			"name": "Show Toggle Notification",
+			"description": "Show a short on-screen message when the hotkey changes the setting.",
+			"default": true
+		}
+	}
+}
