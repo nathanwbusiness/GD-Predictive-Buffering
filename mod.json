@@ -77,6 +77,21 @@
 				"input": true
 			}
 		},
+		"think-time": {
+			"type": "int",
+			"name": "Max Look-ahead Time",
+			"description": "The most time (in milliseconds) the mod may spend simulating ahead on each press or release. If it runs out, it uses what it found so far, or lets the input straight through, so busy levels don't lag when you click. Lower means less lag but less help in busy levels. Survival Check and Buffer Window also make each click cheaper when lowered.",
+			"default": 4,
+			"min": 1,
+			"max": 50,
+			"control": {
+				"slider": true,
+				"slider-step": 1,
+				"arrows": true,
+				"arrow-step": 1,
+				"input": true
+			}
+		},
 		"reaction-ticks": {
 			"type": "int",
 			"name": "Reaction Time",

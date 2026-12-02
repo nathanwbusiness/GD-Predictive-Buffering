@@ -36,6 +36,7 @@
 #include <Geode/modify/RingObject.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <climits>
 #include <cmath>
 
@@ -45,7 +46,7 @@ namespace {
     constexpr int kJumpButton = 1;     // PlayerButton::Jump (2/3 are platformer left/right)
     constexpr int kSurvived = INT_MAX; // "lived through the whole lookahead"
 
-    constexpr int kStepBudget = 40000; // max simulated steps per decision
+    constexpr int kStepBudget = 30000; // max simulated steps per decision
 
     struct PlayerBuffer {
         bool realHeld = false;       // the player's real jump button state
@@ -73,6 +74,7 @@ namespace {
     bool spamDetection()   { return setting<bool>("spam-detection"); }
     int  spamMs()          { return static_cast<int>(setting<int64_t>("spam-interval")); }
     bool shipNearDeath()   { return setting<std::string>("ship-timing") == "Only near death"; }
+    int  thinkMs()         { return static_cast<int>(setting<int64_t>("think-time")); }
 
     // Remember when you pressed or let go.
     void noteChange(PlayerBuffer& b) {
@@ -132,6 +134,24 @@ namespace sim {
     bool unknown = false;           // touched something we don't simulate (portal, coin...)
     float stepDt = 0.25f;           // overwritten with the game's real step size
     int stepsUsed = 0;
+
+    // Time limit per decision, so a click never causes a lag spike. Past the
+    // soft deadline no new runs start; past the hard one a run is abandoned
+    // (timedOut) and the input simply goes through.
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point softDeadline, hardDeadline;
+    bool timedOut = false;
+
+    void startClock(int ms) {
+        auto now = Clock::now();
+        softDeadline = now + std::chrono::microseconds(ms * 1000);
+        hardDeadline = now + std::chrono::microseconds(ms * 2000);
+        timedOut = false;
+        stepsUsed = 0;
+    }
+    bool overBudget() {
+        return timedOut || stepsUsed >= kStepBudget || Clock::now() > softDeadline;
+    }
 
     // Orbs/pads the hidden player used. They are tracked here instead of on
     // the objects, so the real player can still use them.
@@ -229,6 +249,7 @@ namespace sim {
             player->update(stepDt);
             gl->checkCollisions(player, stepDt, false);
             ++stepsUsed;
+            if ((t & 7) == 7 && Clock::now() > hardDeadline) { timedOut = true; break; }
             if (died) { result = t; break; }
             if (unknown) break; // can't see past this: count it as surviving
             if (player->m_touchingRings && player->m_touchingRings->count() > 0) orbTicks.push_back(t);
@@ -402,7 +423,7 @@ namespace {
             sim::Schedule bestSched;
             std::vector<int> bestOrbs;
             for (auto [k, orb] : tries) {
-                if (sim::stepsUsed >= kStepBudget) break;
+                if (sim::overBudget()) break;
                 sim::Schedule sc = sched;
                 if (!orb || !sched[k]) {
                     holdFrom(sc, k, !sched[k]); // press if released, let go if held
@@ -450,7 +471,7 @@ namespace {
         int window = windowTicks();
         int horizon = survivalTicks();
         int reaction = reactionTicks();
-        sim::stepsUsed = 0;
+        sim::startClock(thinkMs());
         Ctx ctx{gl, p, other, b.gdHeld, {}};
 
         // Outcome per candidate tick (orb presses only as follow-ups), measured as needed.
@@ -459,7 +480,7 @@ namespace {
         auto known = [&](int d) {
             while (d <= limit && static_cast<int>(res.size()) <= d) {
                 int e = static_cast<int>(res.size());
-                if (e > 0 && sim::stepsUsed >= kStepBudget * 2 / 3) { limit = e - 1; break; }
+                if (e > 0 && sim::overBudget()) { limit = e - 1; break; }
                 Outcome o = salvage(ctx, e, target, horizon, reaction, true);
                 if (o.death != kSurvived && o.death < e) { limit = e - 1; break; } // dies before it would be sent
                 res.push_back(o);
@@ -469,7 +490,7 @@ namespace {
         auto room = [&](int d) { return res[d].death == kSurvived ? horizon : res[d].death - d; };
         auto savable = [&](int d) {
             if (res[d].death == kSurvived) return true;
-            if (sim::stepsUsed >= kStepBudget) return false;
+            if (sim::overBudget()) return false;
             return salvage(ctx, d, target, horizon, reaction, false).death == kSurvived;
         };
 
@@ -493,6 +514,13 @@ namespace {
         if (!clear) {
             bestD = 0;
             for (int d = 1; d < static_cast<int>(res.size()); ++d) if (beats(res[d], res[bestD])) bestD = d;
+        }
+        if (sim::timedOut) {
+            // A single run hit the time limit: the results can't be trusted, so
+            // don't interfere and send the input now.
+            if (debugLog()) log::info("PIB: {} sent now (look-ahead hit the time limit after {} steps)",
+                target ? "press" : "release", sim::stepsUsed);
+            return 0;
         }
 
         if (debugLog() && (bestD > 0 || !clear)) {
@@ -633,7 +661,8 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         if (!sim::running || player != sim::player || !objects) {
             return GJBaseGameLayer::collisionCheckObjects(player, objects, count, dt);
         }
-        std::vector<GameObject*> keep;
+        static std::vector<GameObject*> keep; // reused: this runs every simulated step
+        keep.clear();
         auto rect = player->getObjectRect();
         int n = std::min<int>(count, static_cast<int>(objects->size()));
         for (int i = 0; i < n; ++i) {
