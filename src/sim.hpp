@@ -334,7 +334,8 @@ namespace look {
     }
 
     struct Trace {
-        std::vector<CCPoint> pos; // position before each tick, from tick 0
+        std::vector<CCPoint> pos;  // position before each tick, from tick 0
+        std::vector<CCPoint> phys; // the same, physics position (m_position)
         int death = kSurvived;
     };
 
@@ -352,6 +353,7 @@ namespace look {
         int baseEnd = -1;          // last tick with a base snapshot
         int baseDeath = kSurvived; // the base path dies here
         std::vector<CCPoint> basePos;
+        std::vector<CCPoint> basePhys;
         int horizon = kHorizon;    // ticks after an input that count as surviving
         int end = 0;               // ticks past this count as surviving (current question)
         bool cut = false;          // the last answer was cut short by the time limit
@@ -386,6 +388,7 @@ namespace look {
             for (int u = 0; u <= window; ++u) {
                 save(snapAt(0, u));
                 basePos.push_back(sim::player->getPosition());
+                basePhys.push_back(sim::player->m_position);
                 baseEnd = u;
                 St st = step(held, u);
                 if (st == St::Died) { baseDeath = u; break; }
@@ -594,13 +597,14 @@ namespace look {
         Trace trace(int d, bool target, int len) {
             Trace tr;
             if (!has(d)) return tr;
-            for (int u = 0; u < d; ++u) tr.pos.push_back(basePos[u]);
+            for (int u = 0; u < d; ++u) { tr.pos.push_back(basePos[u]); tr.phys.push_back(basePhys[u]); }
             load(levels[0][d]);
             setButton(target);
             sim::collect = true;
             sim::killer = nullptr;
             for (int u = d; u < len; ++u) {
                 tr.pos.push_back(sim::player->getPosition());
+                tr.phys.push_back(sim::player->m_position);
                 St st = step(target, u);
                 if (st == St::Died) { tr.death = u; break; }
                 if (st != St::Alive) break;

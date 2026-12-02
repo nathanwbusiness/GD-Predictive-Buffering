@@ -141,6 +141,31 @@ namespace {
     float g_lastDt = 0.f;
     int g_resetTick = -1000;
     Prediction g_pred;
+
+    // v2.1.2 debug log: how the game applies one of your inputs, tick by tick
+    // (Click Between Steps can apply it partway through a tick).
+    struct InputLog {
+        bool active = false;
+        bool press = false;
+        bool fromTick = false;     // sent while a tick ran (a held input), not between frames
+        int sentTick = 0, sentStep = 0;
+        bool queued = false;
+        int qStep = 0;
+        double qTs = 0, layerTs = 0;
+        bool between = false;
+        int appliedTick = -1, appliedStep = 0;
+        bool appliedInTick = false, appliedBetween = false;
+        CCPoint appliedPos;
+        std::vector<CCPoint> real; // physics position after 0, 1, 2... ticks
+        std::vector<std::string> upd;
+        std::vector<CCPoint> hid;
+    };
+    InputLog g_in;
+    int g_inLogged = 0;
+    bool g_inOrigCmd = false;  // inside the game's own processCommands
+    bool g_inOurCmd = false;   // inside the mod's part of processCommands
+    std::string g_curUpd;      // player updates during the current tick
+    GJBaseGameLayer* g_settingsLogged = nullptr;
     long long g_frameUsedUs = 0; // re-check look-ahead spent this frame
     std::string g_lastWhy;       // debug: the last decision
 
@@ -256,9 +281,31 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     }
 
     void setGame(bool down, int idx) {
+        bool watch = idx == 0 && debugGraph() && applies(m_player1) && g_inLogged < 200;
+        if (watch) {
+            if (g_in.active) flushInput();
+            g_in = InputLog{};
+            g_in.active = true;
+            g_in.press = down;
+            g_in.fromTick = g_inOurCmd;
+            g_in.sentTick = g_tick;
+            g_in.sentStep = m_currentStep;
+            g_in.real.push_back(m_player1->m_position);
+        }
+        size_t before = m_queuedButtons.size();
         g_injecting = true;
         GJBaseGameLayer::handleButton(down, kJumpButton, idx == 0);
         g_injecting = false;
+        if (watch) {
+            if (m_queuedButtons.size() > before) {
+                auto const& c = m_queuedButtons.back();
+                g_in.queued = true;
+                g_in.qStep = c.m_step;
+                g_in.qTs = c.m_timestamp;
+            }
+            g_in.layerTs = m_timestamp;
+            g_in.between = m_isBetweenSteps;
+        }
         g_buf[idx].gdHeld = down;
         ++g_inputSerial;
     }
@@ -543,6 +590,18 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         syncLayer();
         ++g_tick;
+        g_inOurCmd = true;
+        if (debugGraph() && g_settingsLogged != this) {
+            g_settingsLogged = this;
+            log::info("PIB setting: Click Between Steps {}, click on steps {}",
+                m_clickBetweenSteps ? "on" : "off", m_clickOnSteps ? "on" : "off");
+        }
+        if (g_in.active) {
+            g_in.upd.push_back(g_curUpd.empty() ? "-" : g_curUpd);
+            g_in.real.push_back(m_player1 ? m_player1->m_position : CCPoint{});
+            if (g_in.real.size() >= 8) flushInput();
+        }
+        g_curUpd.clear();
         if (debugGraph()) {
             g_stats.steps[fmt::format("{} x dt {:.4f}{}", g_updatesSinceCmd, g_lastDt, isHalfTick ? " half" : "")]++;
             g_updatesSinceCmd = 0;
@@ -573,7 +632,32 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             drawDebugGraph();
             g_frameUsedUs = 0; // a new frame starts
         }
+        g_inOurCmd = false;
+        g_inOrigCmd = true;
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
+        g_inOrigCmd = false;
+    }
+
+    void flushInput() {
+        auto& in = g_in;
+        in.active = false;
+        ++g_inLogged;
+        std::string real, hid, upd;
+        for (size_t i = 1; i < in.real.size(); ++i)
+            real += fmt::format(" ({:.2f},{:.2f})", in.real[i].x - in.real[i - 1].x, in.real[i].y - in.real[i - 1].y);
+        for (size_t i = 1; i < in.hid.size() && i < in.real.size(); ++i)
+            hid += fmt::format(" ({:.2f},{:.2f})", in.hid[i].x - in.hid[i - 1].x, in.hid[i].y - in.hid[i - 1].y);
+        for (auto const& u : in.upd) upd += " [" + u + "]";
+        std::string start = in.hid.empty() ? "none" :
+            fmt::format("{:.2f},{:.2f} vs yours {:.2f},{:.2f}", in.hid[0].x, in.hid[0].y, in.real[0].x, in.real[0].y);
+        std::string applied = in.appliedTick < 0 ? "not seen" : fmt::format(
+            "{} tick(s) after sending, at step {}, {}, between steps {}, at {:.2f},{:.2f}",
+            in.appliedTick - in.sentTick, in.appliedStep, in.appliedInTick ? "inside the tick" : "outside a tick",
+            in.appliedBetween, in.appliedPos.x, in.appliedPos.y);
+        log::info("PIB input: {} sent {} at tick {} step {}; queued {} (step {}, time {:.5f}, layer time {:.5f}, between steps {}); "
+            "applied {}; your moves per tick:{}; hidden moves:{}; hidden start {}; player updates per tick:{}",
+            in.press ? "press" : "release", in.fromTick ? "during a tick" : "between frames", in.sentTick, in.sentStep,
+            in.queued ? "yes" : "no", in.qStep, in.qTs, in.layerTs, in.between, applied, real, hid, start, upd);
     }
 
     // ---- debug log self-check ------------------------------------------------------
@@ -584,7 +668,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         if (pr.layer == this && pr.serial == g_inputSerial) {
             if (pr.done) return;
             int rel = g_tick - pr.start;
-            CCPoint real = p->getPosition();
+            CCPoint real = p->m_position;
             bool any = false;
             for (int v = 0; v < kVariants; ++v) {
                 if (pr.firstOff[v] >= 0) continue;
@@ -625,18 +709,19 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             look::Engine e(this, p, held, 0, h);
             if (e.ok) {
                 look::Trace tr = e.trace(0, held, h);
-                pr.pos[0] = std::move(tr.pos);
+                pr.pos[0] = std::move(tr.phys);
+                if (g_in.active && g_in.hid.empty()) g_in.hid = pr.pos[0];
                 pr.death = tr.death;
                 pr.killer = deathInfo();
             }
         }
         {
             look::Engine e(this, p, !held, 1, h);
-            if (e.ok && e.has(1)) pr.pos[1] = e.trace(1, held, h).pos;
+            if (e.ok && e.has(1)) pr.pos[1] = e.trace(1, held, h).phys;
         }
         {
             look::Engine e(this, p, held, 0, h, true);
-            if (e.ok) pr.pos[2] = e.trace(0, held, h).pos;
+            if (e.ok) pr.pos[2] = e.trace(0, held, h).phys;
         }
         CCPoint np = p->getPosition();
         ++st.interpChecks;
@@ -796,8 +881,32 @@ class $modify(PIBPlayer, PlayerObject) {
             sim::stepDt = dt;
             ++g_updatesSinceCmd;
             g_lastDt = dt;
+            if (g_in.active) {
+                if (!g_curUpd.empty()) g_curUpd += " ";
+                g_curUpd += fmt::format("{:.4f}{}", dt, g_inOrigCmd ? "" : " outside");
+            }
         }
         PlayerObject::update(dt);
+    }
+
+    // Debug log: when the game really applies your input to you.
+    void noteApplied(PlayerButton button, bool press) {
+        if (sim::running || sim::isSim(this) || button != PlayerButton::Jump) return;
+        if (!g_in.active || g_in.appliedTick >= 0 || g_in.press != press) return;
+        if (!m_gameLayer || this != m_gameLayer->m_player1) return;
+        g_in.appliedTick = g_tick;
+        g_in.appliedStep = m_gameLayer->m_currentStep;
+        g_in.appliedInTick = g_inOrigCmd;
+        g_in.appliedBetween = m_gameLayer->m_isBetweenSteps;
+        g_in.appliedPos = m_position;
+    }
+    bool pushButton(PlayerButton button) {
+        noteApplied(button, true);
+        return PlayerObject::pushButton(button);
+    }
+    bool releaseButton(PlayerButton button) {
+        noteApplied(button, false);
+        return PlayerObject::releaseButton(button);
     }
 
     void ringJump(RingObject* ring, bool skipCheck) {

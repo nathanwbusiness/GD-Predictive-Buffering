@@ -1,3 +1,7 @@
+# v2.1.2
+- More diagnostics for the drift between the hidden player and you. The v2.1.1 log ruled out a simple one-tick timing error and pointed at the game's Click Between Steps option, which applies a click partway through a physics tick. With Debug Graph on, the log now shows for each input: whether Click Between Steps is on, which step the game queued it for, when it was really applied, how far you and the hidden player moved on each tick after it, and the size of each player update.
+- The path check compares physics positions instead of on-screen positions, which can lag slightly.
+
 # v2.1.1
 - Diagnostics for the wave problems found in the Dénouement replay. The log showed that the hidden player's path left the real one within 1 to 3 ticks after nearly every input (by about 2 units), so its predictions were off from the start. With Debug Graph on, the log now compares three versions of the hidden player against your real path: the current one, one where your input lands a tick later, and one that doesn't press the button again when starting held. It also counts how many times the game moves your player per tick and with what step size. A summary is written every 10 seconds of play.
 - Right after a spawn or respawn, the mod stays out of the way for 10 ticks. The hidden player kept dying on spikes that overlap the spawn point, which the game ignores.
