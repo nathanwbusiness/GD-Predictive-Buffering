@@ -44,6 +44,10 @@ namespace sim {
     inline GameObject* killer = nullptr;
     inline CCPoint deathPos{};
     inline std::vector<int> ringUses;  // ticks the hidden player jumped off an orb
+    // How the hidden player died (debug log), and v2.1.7 wall checks.
+    inline char const* deathHow = "";
+    inline bool inPost = false;            // inside the game's after-collision check
+    inline GameObject* wallHit = nullptr;  // backup check: inside a block's side
 
     // While tracing a route: solids and hazards near the hidden player.
     inline bool collect = false;
@@ -287,6 +291,17 @@ namespace look {
         sim::unknown = false;
     }
 
+    // What the game's own pre-collision step does (inlined on Windows, so it
+    // can't be called): forget last step's touches.
+    inline void preCollision(PlayerObject* p) {
+        p->m_wasCollidingTopOrBottom = p->m_collidedTopMinY != 0 || p->m_collidedBottomMaxY != 0;
+        p->m_collidedTopMinY = 0;
+        p->m_collidedBottomMaxY = 0;
+        p->m_collidedLeftMaxX = 0;
+        p->m_collidedRightMinX = 0;
+        p->m_collidedObject = nullptr;
+    }
+
     inline void setButton(bool want) {
         if (want == heldNow) return;
         if (want) sim::player->pushButton(PlayerButton::Jump);
@@ -297,8 +312,24 @@ namespace look {
     inline St step(bool want, int t) {
         sim::curTick = t;
         setButton(want);
+        sim::wallHit = nullptr;
         sim::player->update(sim::stepDt);
+        preCollision(sim::player);
         sim::owner->checkCollisions(sim::player, sim::stepDt, false);
+        // v2.1.7: the game kills you for hitting a wall or a block's side in
+        // its after-collision check, which the hidden player used to skip, so
+        // it flew through walls. Run it, and keep a backup check in case.
+        if (!sim::died) {
+            sim::inPost = true;
+            sim::player->postCollision(sim::stepDt, false);
+            sim::inPost = false;
+        }
+        if (!sim::died && sim::wallHit) {
+            sim::died = true;
+            sim::killer = sim::wallHit;
+            sim::deathHow = "inside a block (backup check)";
+            sim::deathPos = sim::player->getPosition();
+        }
         ++sim::steps;
         if ((sim::steps & 7) == 0 && sim::Clock::now() > sim::hardDeadline) {
             sim::timedOut = true;
@@ -702,6 +733,7 @@ namespace look {
             setButton(target);
             sim::collect = true;
             sim::killer = nullptr;
+            sim::deathHow = "";
             for (int u = d; u < len; ++u) {
                 tr.pos.push_back(sim::player->getPosition());
                 tr.phys.push_back(sim::player->m_position);

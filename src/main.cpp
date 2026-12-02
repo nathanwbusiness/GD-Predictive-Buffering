@@ -135,8 +135,13 @@ namespace {
         std::map<std::string, int> steps; // player updates per processCommands, and dt
         int interp = 0, interpChecks = 0; // node position != physics position
         int lastLog = 0;
+        int simDeaths[2] = {};            // hidden player: in collisions, in the after-collision check
+        int wallBackup = 0;               // hidden player: killed by the backup wall check
+        int realPost = 0;                 // your player's after-collision checks
     };
     Stats g_stats;
+    bool g_realInPost = false;
+    int g_realDeathLogs = 0;
     int g_updatesSinceCmd = 0;
     float g_lastDt = 0.f;
     int g_resetTick = -1000;
@@ -209,8 +214,10 @@ namespace {
     std::string deathInfo() {
         if (!sim::killer) return "";
         auto* o = sim::killer;
-        return fmt::format(" (hidden player hit object {} type {} at {:.0f},{:.0f}; it was at {:.0f},{:.0f})",
-            o->m_objectID, static_cast<int>(o->m_objectType), o->getPositionX(), o->getPositionY(),
+        std::string how = o->m_objectType == GameObjectType::Solid ? "wall or block side" : "spike or hazard";
+        if (*sim::deathHow) how += fmt::format(" via {}", sim::deathHow);
+        return fmt::format(" (hidden player hit object {} type {}, {}, at {:.0f},{:.0f}; it was at {:.0f},{:.0f})",
+            o->m_objectID, static_cast<int>(o->m_objectType), how, o->getPositionX(), o->getPositionY(),
             sim::deathPos.x, sim::deathPos.y);
     }
     char const* modeName(PlayerObject* p) {
@@ -607,6 +614,25 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             }
         }
         GJBaseGameLayer::collisionCheckObjects(player, &keep, static_cast<int>(keep.size()), dt);
+        // Backup wall check (v2.1.7): the middle of the hidden player inside a
+        // solid block means it hit a wall or a block's side. Landing on a
+        // block puts you on top of it, so that never counts.
+        if (sim::died || sim::wallHit) return;
+        auto pos = player->getPosition();
+        auto box = player->getObjectRect();
+        float hw = box.size.width * 0.15f, hh = box.size.height * 0.15f;
+        constexpr float eps = 0.5f;
+        for (auto* o : keep) {
+            if (o->m_objectType != GameObjectType::Solid) continue;
+            if (o->m_isPassable || o->m_isNoTouch || o->m_isGroupDisabled) continue;
+            auto r = o->getObjectRect();
+            if (pos.x + hw > r.getMinX() + eps && pos.x - hw < r.getMaxX() - eps &&
+                pos.y + hh > r.getMinY() + eps && pos.y - hh < r.getMaxY() - eps) {
+                sim::wallHit = o;
+                ++g_stats.wallBackup;
+                return;
+            }
+        }
     }
 
     // ---- once per physics tick -----------------------------------------------------
@@ -760,9 +786,11 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         for (auto const& [k, n] : st.steps) steps += fmt::format(" [{}: {}]", k, n);
         log::info("PIB stats: {} predictions; matched 10 ticks: as-is {}, without reloading {}, no re-press {}; "
             "off on the first tick: {}, {}, {}; node position differs from physics position {}/{}; "
-            "player updates per tick:{}",
+            "player updates per tick:{}; hidden player deaths: {} in collisions, {} in the after-collision check, "
+            "{} by the backup wall check; your after-collision checks: {}",
             st.predictions, st.matched[0], st.matched[1], st.matched[2],
-            st.offAt1[0], st.offAt1[1], st.offAt1[2], st.interp, st.interpChecks, steps);
+            st.offAt1[0], st.offAt1[1], st.offAt1[2], st.interp, st.interpChecks, steps,
+            st.simDeaths[0], st.simDeaths[1], st.wallBackup, st.realPost);
         st = Stats{};
         st.lastLog = g_tick;
     }
@@ -926,6 +954,31 @@ class $modify(PIBPlayer, PlayerObject) {
         PlayerObject::update(dt);
     }
 
+    // The game's after-collision check: walls and block sides kill you here.
+    void postCollision(float dt, bool betweenSteps) {
+        if (sim::running || sim::isSim(this) || !m_gameLayer || this != m_gameLayer->m_player1) {
+            return PlayerObject::postCollision(dt, betweenSteps);
+        }
+        ++g_stats.realPost;
+        g_realInPost = true;
+        PlayerObject::postCollision(dt, betweenSteps);
+        g_realInPost = false;
+    }
+
+    // In case the game destroys the hidden player directly.
+    void playerDestroyed(bool noEffects) {
+        if (sim::running && this == sim::player) {
+            if (!sim::died) {
+                sim::killer = m_collidedObject;
+                sim::deathPos = getPosition();
+                sim::deathHow = "destroyed directly";
+            }
+            sim::died = true;
+            return;
+        }
+        PlayerObject::playerDestroyed(noEffects);
+    }
+
     // Debug log: when the game really applies your input to you.
     void noteApplied(PlayerButton button, bool press) {
         if (sim::running || sim::isSim(this) || button != PlayerButton::Jump) return;
@@ -991,9 +1044,19 @@ namespace {
 class $modify(PIBPlayLayer, PlayLayer) {
     void destroyPlayer(PlayerObject* player, GameObject* object) {
         if (sim::running && player == sim::player) {
-            if (!sim::died) { sim::killer = object; sim::deathPos = player->getPosition(); }
+            if (!sim::died) {
+                sim::killer = object;
+                sim::deathPos = player->getPosition();
+                sim::deathHow = sim::inPost ? "game's after-collision check" : "";
+                ++g_stats.simDeaths[sim::inPost ? 1 : 0];
+            }
             sim::died = true;
             return;
+        }
+        if (debugGraph() && !sim::running && player == m_player1 && g_realDeathLogs++ < 100) {
+            log::info("PIB real death: object {} type {}{}", object ? object->m_objectID : -1,
+                object ? static_cast<int>(object->m_objectType) : -1,
+                g_realInPost ? " (in the game's after-collision check)" : "");
         }
         PlayLayer::destroyPlayer(player, object);
     }

@@ -1,3 +1,7 @@
+# v2.1.7
+- Walls kill now (found by Nathan). The hidden player that tries out your inputs never died from hitting a wall or the side of a block, in any mode: the game checks for that in a separate step after its collision check, and the hidden player skipped it. A wave aimed at a wall flew straight through it. Every one of the 317 hidden-player deaths in the Dec 2 logs was a spike or hazard, none a block. So the mod called ticks green that lead into a wall, held a press or release into one, let go for you on the theory that holding survives through a wall, and judged two routes "the same" when one of them went through a wall. The hidden player now runs that step too, with a backup check (its middle inside a solid block counts as a crash).
+- Debug log: hidden-player deaths say whether they were a wall/block side or a spike, and the stats line counts which check caught them. Your own deaths are logged with the object that killed you.
+
 # v2.1.6
 - Wave: the search for a way out threw away any follow-up click that crashes sooner on its own than doing nothing. Letting go and then pressing again a bit later is often the way through, so the mod showed red where you survive, thought holding was doomed and let go for you into spikes. Every candidate is now searched, longest-lived first.
 - Wave looks ahead 0.6 s instead of 0.3 s, with up to 16 follow-up clicks, and tries every tick in the last 60 before a crash.
