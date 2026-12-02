@@ -1,3 +1,9 @@
+# v1.2.0
+- Survival lookahead: a hidden copy of the player is run ahead through the game's physics. Presses and releases that would kill you sooner than acting a little later are held back to the best tick in the buffer window (latest, middle or earliest safe tick). Works in every game mode, including wave.
+- Presses that would kill you no matter when they happen (e.g. a deadly orb) are dropped.
+- Per-game-mode on/off settings.
+- Debug log option for lookahead decisions.
+
 # v1.1.0
 - Toggle hotkey now shows a brief top-left overlay: "PIB", Enabled/Disabled, the window size and its length in milliseconds.
 - Buffer window range widened from 2–32 to 1–240 (up to 1 second in physics ticks).

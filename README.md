@@ -26,6 +26,9 @@ geode build
 | `GJBaseGameLayer::handleButton` | on every input | If jump is pressed while the player can't act, mark it *pending* |
 | `GJBaseGameLayer::checkCollisions` | each tick, per player | Record whether the player is now on the ground or touching an orb |
 | `GJBaseGameLayer::processCommands` | each physics tick (240/s) | Age pending presses; when the player can act and the button is released, send a 1-tick press |
+| `GJBaseGameLayer::collisionCheckObjects` | during lookahead | Lets the hidden player touch only blocks, hazards, orbs and pads; portals/coins end the lookahead |
+| `PlayLayer::destroyPlayer` | on death | The hidden player's death is recorded instead of killing you |
+| `PlayerObject::update` | each tick | Records the physics step size for the hidden player |
 | `GJBaseGameLayer::update` | each rendered frame | Age pending presses when the unit is "Rendered frames" |
 | `PlayLayer::resetLevel` / `onQuit` | on death, restart or exit | Clear the buffer |
 

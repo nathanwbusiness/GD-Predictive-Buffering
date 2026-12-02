@@ -6,10 +6,13 @@
 	},
 	"id": "nathan.predictive-input-buffer",
 	"name": "Predictive Input Buffering",
-	"version": "v1.1.0",
+	"version": "v1.2.0",
 	"developer": "Nathan",
-	"description": "Remembers jump presses made a few frames too early and fires them the moment they would work.",
-	"tags": ["gameplay", "utility"],
+	"description": "Buffers early jump presses and holds them back until the tick that keeps you alive the longest.",
+	"tags": [
+		"gameplay",
+		"utility"
+	],
 	"settings": {
 		"enabled": {
 			"type": "bool",
@@ -17,10 +20,27 @@
 			"description": "Turn input buffering on or off. You can also use the toggle hotkey during a level.",
 			"default": true
 		},
+		"toggle-key": {
+			"type": "keybind",
+			"name": "Toggle Hotkey",
+			"description": "Press during a level to turn buffering on or off.",
+			"default": "F8",
+			"category": "gameplay"
+		},
+		"toggle-notification": {
+			"type": "bool",
+			"name": "Show Toggle Overlay",
+			"description": "Briefly show the status, window size and its length in milliseconds in the top-left corner when the hotkey is pressed.",
+			"default": true
+		},
+		"title-buffer": {
+			"type": "title",
+			"name": "Buffer Window"
+		},
 		"buffer-frames": {
 			"type": "int",
 			"name": "Buffer Window",
-			"description": "How long an early press is remembered. If you press jump while the player can't act (in the air, before an orb), the press is replayed as soon as it can act, as long as that happens within this many frames. 1 physics tick is about 4.17 ms, so 240 ticks is 1 second.",
+			"description": "How far ahead the mod may move an input. Early presses made in the air or before an orb are replayed when they would work, and the survival lookahead may hold a press or release back by up to this many frames. 1 physics tick is about 4.17 ms, so 240 ticks is 1 second.",
 			"default": 6,
 			"min": 1,
 			"max": 240,
@@ -37,7 +57,10 @@
 			"name": "Window Unit",
 			"description": "<cg>Physics ticks</c>: GD's fixed 240-per-second simulation steps, so the same number means the same time on every PC.\n<cy>Rendered frames</c>: frames drawn on screen, so the time depends on your FPS.",
 			"default": "Physics ticks",
-			"one-of": ["Physics ticks", "Rendered frames"]
+			"one-of": [
+				"Physics ticks",
+				"Rendered frames"
+			]
 		},
 		"buffer-ground": {
 			"type": "bool",
@@ -51,18 +74,116 @@
 			"description": "Buffer presses made just before reaching an orb.",
 			"default": true
 		},
-		"toggle-key": {
-			"type": "keybind",
-			"name": "Toggle Hotkey",
-			"description": "Press during a level to turn buffering on or off.",
-			"default": "F8",
-			"category": "gameplay"
+		"title-lookahead": {
+			"type": "title",
+			"name": "Survival Lookahead"
 		},
-		"toggle-notification": {
+		"lookahead": {
 			"type": "bool",
-			"name": "Show Toggle Overlay",
-			"description": "Briefly show the status, window size and its length in milliseconds in the top-left corner when the hotkey is pressed.",
+			"name": "Survival Lookahead",
+			"description": "When you press or release, a hidden copy of your player is run ahead through the game's physics. If acting right now would kill you sooner than acting a little later, your input is held back (up to the Buffer Window) and sent on the best tick.",
 			"default": true
+		},
+		"lookahead-timing": {
+			"type": "string",
+			"name": "Timing Choice",
+			"description": "When several ticks keep you alive equally long:\n<cg>Latest safe tick</c>: wait until the last moment.\n<cy>Middle of safe window</c>: most room for error.\n<co>Earliest safe tick</c>: act as soon as it's safe.",
+			"default": "Latest safe tick",
+			"one-of": [
+				"Latest safe tick",
+				"Middle of safe window",
+				"Earliest safe tick"
+			]
+		},
+		"lookahead-ticks": {
+			"type": "int",
+			"name": "Lookahead Distance",
+			"description": "How far ahead (in physics ticks, 240 per second) the hidden player checks whether you survive. Higher sees more but costs more CPU while an input is being decided.",
+			"default": 240,
+			"min": 30,
+			"max": 480,
+			"control": {
+				"slider": true,
+				"slider-step": 10,
+				"arrows": true,
+				"arrow-step": 10,
+				"input": true
+			}
+		},
+		"lookahead-releases": {
+			"type": "bool",
+			"name": "Hold Back Releases",
+			"description": "Also delay letting go of the button (e.g. releasing too early in a tight wave or ship gap) until the best tick.",
+			"default": true
+		},
+		"drop-deadly-presses": {
+			"type": "bool",
+			"name": "Drop Deadly Presses",
+			"description": "If pressing at any tick in the window kills you sooner than not pressing at all (e.g. an orb that throws you into spikes), ignore the press.",
+			"default": true
+		},
+		"title-modes": {
+			"type": "title",
+			"name": "Game Modes",
+			"description": "Turn the mod on or off for each game mode."
+		},
+		"mode-cube": {
+			"type": "bool",
+			"name": "Cube",
+			"description": "Use buffering and the survival lookahead while in cube mode.",
+			"default": true
+		},
+		"mode-ship": {
+			"type": "bool",
+			"name": "Ship",
+			"description": "Use buffering and the survival lookahead while in ship mode.",
+			"default": true
+		},
+		"mode-ball": {
+			"type": "bool",
+			"name": "Ball",
+			"description": "Use buffering and the survival lookahead while in ball mode.",
+			"default": true
+		},
+		"mode-ufo": {
+			"type": "bool",
+			"name": "UFO",
+			"description": "Use buffering and the survival lookahead while in UFO mode.",
+			"default": true
+		},
+		"mode-wave": {
+			"type": "bool",
+			"name": "Wave",
+			"description": "Use buffering and the survival lookahead while in wave mode.",
+			"default": true
+		},
+		"mode-robot": {
+			"type": "bool",
+			"name": "Robot",
+			"description": "Use buffering and the survival lookahead while in robot mode.",
+			"default": true
+		},
+		"mode-spider": {
+			"type": "bool",
+			"name": "Spider",
+			"description": "Use buffering and the survival lookahead while in spider mode.",
+			"default": true
+		},
+		"mode-swing": {
+			"type": "bool",
+			"name": "Swing",
+			"description": "Use buffering and the survival lookahead while in swing mode.",
+			"default": true
+		},
+		"title-advanced": {
+			"type": "title",
+			"name": "Advanced"
+		},
+		"debug-log": {
+			"type": "bool",
+			"name": "Debug Log",
+			"description": "Write every lookahead decision to the Geode log, to help tune or report problems.",
+			"default": false
 		}
 	}
 }
