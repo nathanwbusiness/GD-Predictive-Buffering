@@ -3,18 +3,24 @@
 Lets your inputs be early. Press or let go a little before you need to, and the mod lands it on the tick that keeps you alive.
 
 ## How it works
-When you press or let go of jump, the game doesn't see the change right away. The mod runs a hidden copy of your player ahead through the game's own physics for every tick in the **Buffer Window**, and sends your input on the tick that keeps you alive the longest. If several ticks are equally good, it picks the earliest, so nothing feels delayed when you're not in danger.
+When you press or let go of jump, the game doesn't see the change right away. The mod runs a hidden copy of your player ahead through the game's own physics for every tick in the **Buffer Window** and sends your input on the earliest tick that is **clear**:
 
-- **Press early** (a frame-perfect triple spike, a tight wave gap): the hold starts on the best tick, not the moment you pressed.
-- **Let go early**: your hold is extended until the best release tick.
-- **Orbs**: a press that would send you into spikes from an orb waits until it's safe.
+1. **No later tick gives you clearly more room.** "Room" is how long you'd last after the input if you did nothing else. If waiting a few ticks gives you much more room than the time spent waiting, it waits. "Much more" means more than the **Reaction Time** setting.
+2. **You can still be saved after it.** Some follow-up input at least Reaction Time later, or a press on an orb at any point in its timing, keeps you alive.
+
+If no tick in the window is clear, it uses the tick that survives longest.
+
+- **Early click into a tight gap**: clicking now would put you into the wall a few ticks later, while the right tick threads the gap with lots of room, so it waits for that tick.
+- **Open space**: waiting only buys room one tick at a time, so your click goes through right away. Spamming the wave isn't pushed to the edges.
+- **Near spikes**: an input that would hit something before you could react waits until it's safe.
+- **Let go early**: your hold is extended the same way.
 
 ## Game modes
 The same timing applies to every mode, and each can be turned off on its own:
 - **Wave, ship, swing**: both when you start holding and when you let go matter, so both are timed.
 - **Cube, ball, UFO, spider**: the press is what counts and gets timed. Letting go early can still be extended if staying held (e.g. an auto-jump on landing) keeps you alive longer.
 - **Robot**: the press is timed, and the release too, which effectively picks the jump height that survives.
-- **Orbs and pads**: covered in every mode; a press that would use an orb into spikes waits until it's safe.
+- **Orbs and pads**: covered in every mode; a press that would use an orb into spikes waits until it's safe, and an orb you could still press to escape counts as a way out.
 - **Dual mode**: when one button moves both players, it keeps both alive. Platformer levels are left alone.
 
 It never cuts your hold short, never makes up a press you didn't make, and can only move inputs later, never earlier.
@@ -24,9 +30,10 @@ It never cuts your hold short, never makes up a press you didn't make, and can o
 - **Buffer Window**: 1–240 (default 16). How early an input may be. 1 physics tick ≈ 4.17 ms, so 240 ticks = 1 second.
 - **Window Unit**: physics ticks (240 per second, the same on every PC) or rendered frames (depends on your FPS).
 - **Survival Check**: 30–480 ticks (default 120). How far past each candidate tick it checks for death; needs about 100 to see the landing of a cube jump.
+- **Reaction Time**: 1–120 ticks (default 16 ≈ 67 ms). How much extra room makes waiting worth it, and how soon after an input you're expected to act again. Higher waits more often (safer in tight gaps); lower lets clicks through sooner (fast wave spam).
 - **Game Modes**: turn the mod on or off for cube, ship, ball, UFO, wave, robot, spider and swing separately.
 - **Debug Log**: writes each delayed press or release to the Geode log.
 
 ## Limits
 - The hidden player stops looking ahead at portals, coins and triggers, so it can't see past them.
-- A bigger buffer window or survival check costs more CPU on each press and release.
+- A bigger buffer window or survival check costs more CPU on each press and release; the follow-up search is capped so a single input can't stall the game for long.

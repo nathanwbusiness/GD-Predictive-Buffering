@@ -1,3 +1,13 @@
+# v1.5.0
+- New timing rule: a press or release now goes through on the earliest tick that is clear, instead of the tick that survives longest. A tick is clear when no later tick in the buffer window gives you clearly more room, and you can still save yourself afterwards.
+- Tight gaps: an early click into a gap still waits for the tick that threads it.
+- Open space: clicks go through right away, so wave spam is no longer pushed to the edges.
+- Orbs count as a way out: if pressing an orb at some point in its timing would save you, you count as savable.
+- Applies to every game mode, and to both players when one button moves both.
+- New Reaction Time setting (1–120 ticks, default 16 ≈ 67 ms) sets how much extra room counts as "clearly more" and how soon after an input you're expected to act again.
+- If no tick is clear, it falls back to the tick that survives longest, as before.
+- Fix: orbs in your path no longer glow early. The hidden look-ahead player's touches were lighting them up, and could also turn off the glow of the orb you're in.
+
 # v1.4.1
 - Dual mode: when one button controls both players, the timing now keeps both of them alive (it used to only check player 1).
 

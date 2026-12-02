@@ -1,6 +1,6 @@
 # Predictive Input Buffering
 
-A [Geode](https://geode-sdk.org) mod for **Geometry Dash 2.2091 (Windows and macOS)** that lets your presses and releases be early: each one reaches the game on the tick (within the buffer window) that keeps you alive longest.
+A [Geode](https://geode-sdk.org) mod for **Geometry Dash 2.2091 (Windows and macOS)** that lets your presses and releases be early: each one waits (within the buffer window) until it is clear, then reaches the game.
 
 See [about.md](about.md) for what it does from a player's point of view.
 
@@ -27,10 +27,11 @@ geode build
 | `GJBaseGameLayer::processCommands` | each physics tick (240/s) | Sends held-back presses/releases when their tick comes |
 | `GJBaseGameLayer::collisionCheckObjects` | during lookahead | Lets the hidden player touch only blocks, hazards, orbs and pads; portals/coins end the lookahead |
 | `EnhancedGameObject::activatedByPlayer` / `hasBeenActivatedByPlayer` | during lookahead | Orbs/pads used by the hidden player stay unused for the real one |
+| `EnhancedGameObject::powerOnObject` / `powerOffObject`, `RingObject::powerOnObject` / `spawnCircle`, `PlayerObject::spawnCircle` | during lookahead | The hidden player's touches don't light up orbs or spawn orb circles |
 | `PlayLayer::destroyPlayer` | on death | The hidden player's death is recorded instead of killing you |
 | `PlayerObject::update` | each tick | Records the physics step size for the hidden player |
 
-The rule: when the button changes, every tick in the buffer window is simulated with the change sent on that tick (and kept), and the tick with the longest survival is used (earliest on ties).
+The rule: when the button changes, every tick in the buffer window is simulated with the change sent on that tick (and kept) to measure the room it leaves. The change is sent on the earliest tick where no later tick gives more than `(ticks waited + Reaction Time)` extra room and a follow-up search (another input at least Reaction Time later, or a press on any orb-contact tick) survives the whole survival check. If no tick qualifies, the longest-surviving tick is used.
 
 ## Notes and limitations
 - On Mac keyboards F8 is a media key by default, so press **fn+F8**, or rebind the hotkey in the mod settings.

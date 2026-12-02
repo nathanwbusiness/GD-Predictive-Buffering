@@ -6,9 +6,9 @@
 	},
 	"id": "nathan.predictive-input-buffer",
 	"name": "Predictive Input Buffering",
-	"version": "v1.4.1",
+	"version": "v1.5.0",
 	"developer": "Nathan",
-	"description": "Lets your presses and releases be early: each one reaches the game on the tick (within the buffer window) that keeps you alive longest.",
+	"description": "Lets your presses and releases be early: each one waits (within the buffer window) until it is clear, then reaches the game.",
 	"tags": [
 		"gameplay",
 		"utility"
@@ -40,7 +40,7 @@
 		"buffer-window": {
 			"type": "int",
 			"name": "Buffer Window",
-			"description": "How early a press or release may be. When you press or let go, the mod checks every tick in this window and sends the change on the one that keeps you alive longest. 1 physics tick is about 4.17 ms, so 240 ticks is 1 second.",
+			"description": "How early a press or release may be. When you press or let go, the mod checks every tick in this window and sends the change on the first one that is clear. 1 physics tick is about 4.17 ms, so 240 ticks is 1 second.",
 			"default": 16,
 			"min": 1,
 			"max": 240,
@@ -74,6 +74,21 @@
 				"slider-step": 10,
 				"arrows": true,
 				"arrow-step": 10,
+				"input": true
+			}
+		},
+		"reaction-ticks": {
+			"type": "int",
+			"name": "Reaction Time",
+			"description": "How much room an input must leave you, in physics ticks. A click waits if a later tick in the buffer window gives you more than this much extra room (an early click into a tight gap), and only goes through if you could still save yourself with your next input at least this many ticks later, or with a press on an orb. Higher waits more often and is safer in tight gaps; lower lets clicks through sooner, e.g. for fast wave spam. 16 ticks is about 67 ms.",
+			"default": 16,
+			"min": 1,
+			"max": 120,
+			"control": {
+				"slider": true,
+				"slider-step": 1,
+				"arrows": true,
+				"arrow-step": 1,
 				"input": true
 			}
 		},
