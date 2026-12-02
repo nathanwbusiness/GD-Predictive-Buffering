@@ -44,7 +44,7 @@
 		"debug-graph": {
 			"type": "bool",
 			"name": "Debug Graph",
-			"description": "While you play, draw one dot per tick of the buffer window along your upcoming path: <cg>green</c> where your next input (a press, or a release while you hold) would let you survive, brighter for longer, <cr>red</c> where it wouldn't, <cy>yellow</c> where a click would change nothing (in the air with no orb, for example), grey where the look-ahead ran out of time. The bottom-left corner shows why the mod last held or sent an input, and the same goes to the Geode log. Costs some FPS. It also writes what killed the hidden look-ahead player, and warns in the log when its prediction didn't match what really happened to you.",
+			"description": "While you play, draw one dot per tick of the buffer window along your upcoming path: <cg>green</c> where your next input (a press, or a release while you hold) would do something and let you survive, brighter for longer, <cr>red</c> where it wouldn't, <cy>yellow</c> where a click would change nothing (in the air with no orb, for example), grey where the look-ahead ran out of time. The bottom-left corner shows why the mod last held or sent an input, and the same goes to the Geode log. Costs some FPS. It also writes what killed the hidden look-ahead player, and warns in the log when its prediction didn't match what really happened to you.",
 			"default": false
 		}
 	}

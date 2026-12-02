@@ -407,7 +407,15 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         if (!e.ok) return send(idx, true);
         bool tap = !b.realHeld;
         int maxD = std::min(window, e.baseEnd);
+        // Green first (does something and you can be saved), then yellow (does
+        // nothing at all), then your own timing.
+        auto plain = e.trace(0, e.startHeld, maxD + look::kNoEffectTicks + 1).pos;
+        int yellow = -1;
         for (int d = 0; d <= maxD; ++d) {
+            if (e.inputChangesNothing(d, true, tap, plain, look::kNoEffectTicks)) {
+                if (yellow < 0) yellow = d;
+                continue;
+            }
             Res r = e.savable(d, true, tap);
             if (r == Res::Yes) {
                 if (d == 0) return send(idx, true);
@@ -423,7 +431,13 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 return startRecheck(idx, true, window);
             }
         }
-        note(fmt::format("{} press sent now: no tick in the window survives", modeName(p)));
+        if (yellow > 0) {
+            note(fmt::format("{} press held {} tick(s): no tick in the window survives, a click there changes nothing",
+                modeName(p), yellow));
+            return hold(idx, true, yellow, true);
+        }
+        note(fmt::format("{} press sent now: {}", modeName(p),
+            yellow == 0 ? "no green tick in the window, and a click now changes nothing" : "no tick in the window survives"));
         send(idx, true);
     }
 
@@ -501,6 +515,14 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         }
         if (s0 == Res::No) {
             if (best < 0) {
+                auto plain = e.trace(0, e.startHeld, maxD + look::kNoEffectTicks + 1).pos;
+                for (int d = 1; d <= maxD; ++d) {
+                    if (e.inputChangesNothing(d, target, false, plain, look::kNoEffectTicks)) {
+                        note(fmt::format("{} {} held {} tick(s): no tick in the window survives, an input there changes nothing; {}",
+                            modeName(p), what, d, why0));
+                        return hold(idx, target, d, false);
+                    }
+                }
                 note(fmt::format("{} {} sent now: no tick in the window survives; {}", modeName(p), what, why0));
                 return send(idx, target);
             }
@@ -799,17 +821,16 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 std::erase_if(gc.color, [](auto const& kv) { return kv.first < g_tick; });
                 std::erase_if(gc.pos, [](auto const& kv) { return kv.first < g_tick; });
                 int n = std::min(e.baseEnd, static_cast<int>(e.basePos.size()) - 1);
-                constexpr int kNoEffectTicks = 30; // a tap that changes nothing for this long is yellow
-                std::vector<CCPoint> plain;        // your path with no input, for the yellow check
+                std::vector<CCPoint> plain; // your path with no input, for the yellow check
                 bool needPlain = false;
-                if (target) for (int d = 0; d <= n; ++d) if (!gc.color.count(g_tick + d)) needPlain = true;
-                if (needPlain) plain = e.trace(0, false, n + kNoEffectTicks + 1).pos;
+                for (int d = 0; d <= n; ++d) if (!gc.color.count(g_tick + d)) needPlain = true;
+                if (needPlain) plain = e.trace(0, b.gdHeld, n + look::kNoEffectTicks + 1).pos;
                 for (int d = 0; d <= n; ++d) {
                     int abs = g_tick + d;
                     gc.pos[abs] = e.basePos[d];
                     if (gc.color.count(abs) || sim::overBudget()) continue;
-                    if (target && e.tapChangesNothing(d, plain, kNoEffectTicks)) {
-                        gc.color[abs] = {1.f, 0.85f, 0.1f, 0.9f}; // yellow: a click here does nothing
+                    if (e.inputChangesNothing(d, target, false, plain, look::kNoEffectTicks)) {
+                        gc.color[abs] = {1.f, 0.85f, 0.1f, 0.9f}; // yellow: an input here changes nothing
                         continue;
                     }
                     int room = e.room(d, target);

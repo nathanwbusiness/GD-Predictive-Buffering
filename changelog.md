@@ -1,5 +1,6 @@
 # v2.1.5
-- Debug Graph: a third color. Yellow marks ticks where a click would change nothing (a tap there leaves your path exactly the same for the next 30 ticks), for example in the air with no orb in reach.
+- Debug Graph: a third color. Yellow marks ticks where your next input would change nothing (your path stays exactly the same for the next 30 ticks), for example a click in the air with no orb in reach. Green now means the input does something and you can be saved; red means it does something and you can't.
+- Held inputs follow the colors: the mod sends your input on the first green tick in the window; if there is none, on the first yellow tick; if neither, when you clicked. So a click in the air that would do nothing waits for the first tick where it does something and keeps you alive (landing, an orb). Everything else is unchanged.
 - Wave: when checking whether a later click can still save you, the mod tried later clicks only at a few spaced-out ticks before the crash (1, 2, 3, 5, 7, 10, 14...), so it missed exact timings that tight gaps need. It wrongly concluded nothing works, sent inputs as "no tick survives", and let go for you too early. It now tries every tick in the 40 ticks before the crash, closest first.
 - Letting go for you now only happens on the last tick it works: if letting go one tick later still survives, the mod waits. Before, a weak search could make it let go 60 to 70 ticks before the crash.
 

@@ -198,6 +198,7 @@ namespace look {
     inline constexpr int kHorizon = 120;
     inline constexpr int kMaxFollowUps = 8;  // later clicks a rescue may need
     // How many ticks before a death a follow-up click is tried.
+    inline constexpr int kNoEffectTicks = 30;  // an input that changes nothing for this long is "yellow"
     inline constexpr int kDenseTicks = 40;     // wave: every tick this close to a crash is tried
     inline constexpr int kOffsets[] = {1, 2, 3, 5, 7, 10, 14, 19, 25, 32, 40, 50, 62, 76, 92};
     inline constexpr int kPerOrb = 5;        // press timings tried per stretch of orb contact
@@ -626,16 +627,18 @@ namespace look {
             return cut ? Res::Unknown : Res::No;
         }
 
-        // Debug graph: would a tap (press, let go next tick) on tick d leave
-        // the path exactly as it is for `len` ticks? `base` is the path with
+        // Would the input on tick d leave the path exactly as it is for
+        // `len` ticks ("yellow": e.g. a click in the air with no orb)? With
+        // `tap`, the button goes back after one tick. `base` is the path with
         // no input, position before each tick from tick 0.
-        bool tapChangesNothing(int d, std::vector<CCPoint> const& base, int len) {
-            if (!has(d)) return false;
+        bool inputChangesNothing(int d, bool target, bool tap, std::vector<CCPoint> const& base, int len) {
+            if (!has(d) || sim::overBudget()) return false;
             load(levels[0][d]);
-            if (heldNow) return false;
+            bool before = heldNow;
+            if (before == target) return false;
             for (int u = d; u < d + len; ++u) {
                 if (u + 1 >= static_cast<int>(base.size())) return u > d;
-                St st = step(u == d, u);
+                St st = step((u == d || !tap) ? target : before, u);
                 if (st != St::Alive) return false;
                 if (ccpDistance(sim::player->getPosition(), base[u + 1]) > 0.01f) return false;
             }
