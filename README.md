@@ -32,7 +32,9 @@ geode build
 | `LevelEditorLayer::playerTookDamage` / `onStopPlaytest` | editor playtests | The hidden player's hazard hit counts as its death; stopping the playtest clears state |
 | `PlayerObject::update` | each tick | Records the physics step size for the hidden player |
 
-The rule: when the button changes, every tick in the buffer window is simulated with the change sent on that tick (and kept) to measure the room it leaves. The change is sent on the earliest tick where no later tick gives more than `(ticks waited + Reaction Time)` extra room and a follow-up search (another input at least Reaction Time later, or a press on any orb-contact tick) survives the whole survival check. If no tick qualifies, the longest-surviving tick is used.
+The rule: when the button changes, every tick in the buffer window is simulated with the change sent on that tick (and kept) to measure the room it leaves. The change is sent on the earliest tick where no later tick gives more than `(ticks waited + Reaction Time)` extra room and a follow-up search (another input at least Reaction Time later, or a press on any orb-contact tick) survives the whole survival check. Sending now is always checked first: a later tick is only used if it is proven to survive too, and if no tick qualifies the change is sent now (unless sending now is sure to kill you; then the longest-surviving tick is used). This is the wave rule (and ship/spam with the room comparison skipped).
+
+Cube, ball, UFO, robot, spider and swing only check "now": a tap, then holding, then follow-up inputs on any later tick. If none survives, the change is checked again on each following tick and sent once one survives, once waiting stops helping (you'd die sooner than before), or when the buffer window ends. These re-checks share Max Look-ahead Time per frame.
 
 ## Notes and limitations
 - On Mac keyboards F8 is a media key by default, so press **fn+F8**, or rebind the hotkey in the mod settings.

@@ -34,7 +34,7 @@ It never cuts your hold short, never makes up a press you didn't make, and can o
 - **Enabled** and **Toggle Hotkey** (default **F8**). The hotkey shows "PIB", Enabled/Disabled and the buffer window in frames and milliseconds in the top-left corner.
 - **Buffer Window**: 1–240 (default 16). How early an input may be. 1 physics tick ≈ 4.17 ms, so 240 ticks = 1 second.
 - **Window Unit**: physics ticks (240 per second, the same on every PC) or rendered frames (depends on your FPS).
-- **Max Look-ahead Time**: 1–50 ms (default 4). The most time the mod may spend per press or release; if it runs out, it uses what it found so far or lets the input through, so busy levels don't lag.
+- **Max Look-ahead Time**: 1–50 ms (default 4). The most time the mod may spend per press or release, and per frame while a cube-like input is held back. Running out never holds back an input that works right away.
 - **Survival Check**: 30–480 ticks (default 120). How far past each candidate tick it checks for death; needs about 100 to see the landing of a cube jump.
 - **Reaction Time**: 1–120 ticks (default 16 ≈ 67 ms). How much extra room makes waiting worth it, and how soon after an input you're expected to act again. Higher waits more often (safer in tight gaps); lower lets clicks through sooner (fast wave spam).
 - **Spam Detection** (on by default) and **Spam Speed** (default 110 ms): you count as spamming when your last 4 presses/releases averaged less than Spam Speed apart.

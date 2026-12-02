@@ -1,3 +1,9 @@
+# v1.6.2
+- Fix: an early cube jump (e.g. into a triple spike) went straight through again in busy levels. The look-ahead ran out of time before it could check later ticks, and then let the input through.
+- Cube, ball, UFO, robot, spider and swing: the mod now only checks "can you survive if this goes through now?" and, if not, checks again on each following tick until it can. That's far cheaper than checking the whole buffer window up front, so a longer Survival Check is affordable. The check tries a tap first, then holding, then follow-up inputs. A held-back input is sent once you can survive, once waiting stops helping, or when the buffer window ends.
+- Wave (and ship/spam): a press that works right away is never held back unless the later tick is proven to survive too. Running out of look-ahead time, or no clearly better tick being found, now sends the input right away instead of picking a later tick that hadn't been checked. This could make you hit a wall after a press that would have survived.
+- A look-ahead run cut off by the time limit no longer counts as a way out for follow-up inputs unless it got past the death it was fixing.
+
 # v1.6.1
 - Cube, ball, UFO, robot, spider and swing: a press (or robot release) is now only held back if it would kill you no matter what you did afterwards. If there is any way to survive after it (any later inputs, at any timing), it goes through right away. Wave keeps the clear-tick timing; ship keeps "only near death".
 
