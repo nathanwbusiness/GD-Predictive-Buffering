@@ -19,6 +19,7 @@
 //                                          presses/releases when their tick comes
 //   GJBaseGameLayer::collisionCheckObjects filters objects the hidden player may touch
 //   EnhancedGameObject activation hooks    orbs/pads the hidden player uses stay unused
+//   power on/off, RingObject glow/circle   the hidden player's touches don't light up orbs
 //   PlayLayer::destroyPlayer               the hidden player "dies" here instead
 //   PlayerObject::update                   records the physics step size the game uses
 //   PlayLayer::resetLevel / onQuit         clears state
@@ -29,6 +30,7 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
 #include <Geode/modify/EnhancedGameObject.hpp>
+#include <Geode/modify/RingObject.hpp>
 
 #include <algorithm>
 #include <climits>
@@ -432,7 +434,33 @@ namespace {
 
 // EnhancedGameObject is the base of orbs and pads (RingObject/EffectGameObject)
 // and holds their per-player "used" state.
-class $modify(PIBEnhancedObject, EnhancedGameObject) { PIB_ACTIVATION_HOOKS(EnhancedGameObject) };
+class $modify(PIBEnhancedObject, EnhancedGameObject) {
+    PIB_ACTIVATION_HOOKS(EnhancedGameObject)
+
+    // An orb lights up ("powers on") while a player overlaps it, and goes dark
+    // when they leave. The hidden player's touches must not change that: it
+    // would light up orbs in your future path, or turn off the one you're in.
+    void powerOnObject(int state) {
+        if (sim::running) return;
+        EnhancedGameObject::powerOnObject(state);
+    }
+    void powerOffObject() {
+        if (sim::running) return;
+        EnhancedGameObject::powerOffObject();
+    }
+};
+
+// Orbs override the light-up with their white glow, and burst a circle when used.
+class $modify(PIBRing, RingObject) {
+    void powerOnObject(int state) {
+        if (sim::running) return;
+        RingObject::powerOnObject(state);
+    }
+    void spawnCircle() {
+        if (sim::running) return;
+        RingObject::spawnCircle();
+    }
+};
 
 class $modify(PIBGameLayer, GJBaseGameLayer) {
     PlayerObject* playerFor(int idx) {
@@ -559,6 +587,12 @@ class $modify(PIBPlayer, PlayerObject) {
             sim::stepDt = dt;
         }
         PlayerObject::update(dt);
+    }
+
+    // The circle a player bursts when using an orb: never for the hidden one.
+    void spawnCircle() {
+        if (sim::isSim(this)) return;
+        PlayerObject::spawnCircle();
     }
 };
 

@@ -6,6 +6,7 @@
 - Applies to every game mode, and to both players when one button moves both.
 - New Reaction Time setting (1–120 ticks, default 16 ≈ 67 ms) sets how much extra room counts as "clearly more" and how soon after an input you're expected to act again.
 - If no tick is clear, it falls back to the tick that survives longest, as before.
+- Fix: orbs in your path no longer glow early. The hidden look-ahead player's touches were lighting them up, and could also turn off the glow of the orb you're in.
 
 # v1.4.1
 - Dual mode: when one button controls both players, the timing now keeps both of them alive (it used to only check player 1).
