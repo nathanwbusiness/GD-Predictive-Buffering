@@ -1,3 +1,7 @@
+# v2.1.10
+- Fixed the hidden player crashing on the spot in cube, ship and UFO parts (missing Debug Graph trail, "no tick in the window survives" for almost every ship input). The game gives your player three level settings when the level starts (2.2 physics changes, player squeeze, impulse fix). The hidden player never got them, and since v2.1.8 reads wall deaths, it died where you don't. It now copies them from you.
+- Fixed inputs being held back when everything ahead is red. A tick counted as yellow ("changes nothing") when your path crashed before the comparison was finished, so the mod held your input to that tick and you crashed. Now it's only yellow if your path survives the whole comparison. With only red, your input goes through as you pressed it.
+
 # v2.1.9
 - Debug Graph: blue dots (Nathan's request). Blue marks ticks where your input would let you survive, but only with another quick input soon after (for example, click, let go, click again), while a later tick within the window gets past that spot with a single input and ends up on the same route. A click on a blue tick waits for that later tick. This rule already existed for real inputs (v2.1.6), but it couldn't work at walls until v2.1.8, because the early click flew through the wall and looked fine. Wave presses, and releases in wave, robot, ship and while dashing.
 

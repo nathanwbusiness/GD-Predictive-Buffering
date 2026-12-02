@@ -120,6 +120,13 @@ namespace sim {
         player->m_isSpider = real->m_isSpider;
         player->m_isSwing = real->m_isSwing;
         player->m_isPlatformer = real->m_isPlatformer;
+        // Level settings the game puts on your player at the start (2.2
+        // physics changes, squeeze, impulse fix). Checkpoints don't keep them
+        // and the hidden player was created without them, so it crashed on
+        // the spot in ship, UFO and cube parts where you don't (v2.1.9).
+        player->m_disablePlayerSqueeze = real->m_disablePlayerSqueeze;
+        player->m_enable22Changes = real->m_enable22Changes;
+        player->m_enableImpulseFix = real->m_enableImpulseFix;
     }
 
     enum class Kind { Ignore, Keep, Stop };
@@ -707,7 +714,9 @@ namespace look {
             bool before = heldNow;
             if (before == target) return false;
             for (int u = d; u < d + len; ++u) {
-                if (u + 1 >= static_cast<int>(base.size())) return u > d;
+                // Your path without the input ends (a crash) before we've
+                // compared enough: that's not "changes nothing", it's red.
+                if (u + 1 >= static_cast<int>(base.size())) return false;
                 St st = step((u == d || !tap) ? target : before, u);
                 if (st != St::Alive) return false;
                 if (ccpDistance(sim::player->getPosition(), base[u + 1]) > 0.01f) return false;
