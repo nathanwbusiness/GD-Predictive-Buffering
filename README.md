@@ -27,7 +27,7 @@ geode build
 | `GJBaseGameLayer::processCommands` | each physics tick (240/s) | Sends held-back presses/releases when their tick comes |
 | `GJBaseGameLayer::collisionCheckObjects` | during lookahead | Lets the hidden player touch only blocks, hazards, orbs and pads; portals/coins end the lookahead |
 | `EnhancedGameObject::activatedByPlayer` / `hasBeenActivatedByPlayer` | during lookahead | Orbs/pads used by the hidden player stay unused for the real one |
-| `EnhancedGameObject::powerOnObject` / `powerOffObject`, `RingObject::powerOnObject` / `spawnCircle`, `PlayerObject::spawnCircle` | during lookahead | The hidden player's touches don't light up orbs or spawn orb circles |
+| `EnhancedGameObject::powerOnObject` / `powerOffObject`, `RingObject::powerOnObject` / `spawnCircle`, `PlayerObject::spawnCircle` / `playSpiderDashEffect` / `playBumpEffect` / `spawnPortalCircle` / `spawnScaleCircle` / `spawnDualCircle` | during lookahead | The hidden player's touches and moves don't draw effects in the level |
 | `PlayLayer::destroyPlayer` | on death | The hidden player's death is recorded instead of killing you |
 | `LevelEditorLayer::playerTookDamage` / `onStopPlaytest` | editor playtests | The hidden player's hazard hit counts as its death; stopping the playtest clears state |
 | `PlayerObject::update` | each tick | Records the physics step size for the hidden player |

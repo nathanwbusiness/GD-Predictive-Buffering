@@ -731,10 +731,31 @@ class $modify(PIBPlayer, PlayerObject) {
         PlayerObject::ringJump(ring, skipCheck);
     }
 
-    // The circle a player bursts when using an orb: never for the hidden one.
+    // Effects the hidden player would draw into the level: never shown.
+    // (The spider teleport line made one click look like several teleports.)
     void spawnCircle() {
         if (sim::isSim(this)) return;
         PlayerObject::spawnCircle();
+    }
+    void playSpiderDashEffect(CCPoint from, CCPoint to) {
+        if (sim::isSim(this)) return;
+        PlayerObject::playSpiderDashEffect(from, to);
+    }
+    void playBumpEffect(int objectType, GameObject* object) {
+        if (sim::isSim(this)) return;
+        PlayerObject::playBumpEffect(objectType, object);
+    }
+    void spawnPortalCircle(ccColor3B color, float startRadius) {
+        if (sim::isSim(this)) return;
+        PlayerObject::spawnPortalCircle(color, startRadius);
+    }
+    void spawnScaleCircle() {
+        if (sim::isSim(this)) return;
+        PlayerObject::spawnScaleCircle();
+    }
+    void spawnDualCircle() {
+        if (sim::isSim(this)) return;
+        PlayerObject::spawnDualCircle();
     }
 };
 
