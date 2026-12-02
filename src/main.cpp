@@ -54,10 +54,13 @@ namespace {
         bool target = false;         // what it will set the button to
         int wait = 0;                // ticks until it reaches the game
         bool changedThisTick = false;// we already changed the button this tick
+        int changes[4] = {};         // ticks of your last real presses/releases, oldest first
+        int nChanges = 0;
     };
 
     PlayerBuffer g_buf[2];
     GJBaseGameLayer* g_layer = nullptr;
+    int g_tick = 0; // physics ticks seen, for timing your inputs
     bool g_injecting = false; // true while we forward input from our own hooks
 
     // ---- settings (read live so changes apply immediately) ------------------
@@ -67,6 +70,26 @@ namespace {
     int  windowFrames()    { return static_cast<int>(setting<int64_t>("buffer-window")); }
     int  survivalTicks()   { return static_cast<int>(setting<int64_t>("survival-ticks")); }
     int  reactionTicks()   { return static_cast<int>(setting<int64_t>("reaction-ticks")); }
+    bool spamDetection()   { return setting<bool>("spam-detection"); }
+    int  spamMs()          { return static_cast<int>(setting<int64_t>("spam-interval")); }
+    bool shipNearDeath()   { return setting<std::string>("ship-timing") == "Only near death"; }
+
+    // Remember when you pressed or let go.
+    void noteChange(PlayerBuffer& b) {
+        if (b.nChanges == 4) {
+            for (int i = 0; i < 3; ++i) b.changes[i] = b.changes[i + 1];
+            b.nChanges = 3;
+        }
+        b.changes[b.nChanges++] = g_tick;
+    }
+
+    // Spamming: your last 4 presses/releases (this one included) came on
+    // average less than the Spam Speed setting apart.
+    bool spamming(PlayerBuffer const& b) {
+        if (!spamDetection() || b.nChanges < 4) return false;
+        double spanTicks = b.changes[3] - b.changes[0];
+        return spanTicks / 3.0 * (1000.0 / 240.0) <= spamMs();
+    }
     bool countRendered()   { return setting<std::string>("frame-unit") == "Rendered frames"; }
     bool debugLog()        { return setting<bool>("debug-log"); }
 
@@ -423,7 +446,7 @@ namespace {
     // `other` is the second player when one button controls both (dual mode
     // without 2-player): then the worse of the two counts.
     int bestDelay(GJBaseGameLayer* gl, PlayerObject* p, PlayerObject* other,
-                  PlayerBuffer const& b, bool target) {
+                  PlayerBuffer const& b, bool target, bool nearDeathOnly) {
         int window = windowTicks();
         int horizon = survivalTicks();
         int reaction = reactionTicks();
@@ -460,7 +483,9 @@ namespace {
                 continue;
             }
             if (res[d].death == kSurvived) { bestD = d; break; } // full room, and orb presses alone save you
-            for (int e = d + 1; !better && known(e); ++e)
+            // Near death only: skip the room comparison, so the input goes through
+            // unless it would kill you before you could react.
+            for (int e = d + 1; !nearDeathOnly && !better && known(e); ++e)
                 better = room(e) - room(d) > (e - d) + reaction;
             if (!better && savable(d)) bestD = d;
         }
@@ -471,9 +496,10 @@ namespace {
         }
 
         if (debugLog() && (bestD > 0 || !clear)) {
-            log::info("PIB: {} sent {} tick(s) late ({}{}; now: {}, room {}; sent: {}, room {}, {} follow-up press(es); {} steps)",
+            log::info("PIB: {} sent {} tick(s) late ({}{}{}; now: {}, room {}; sent: {}, room {}, {} follow-up press(es); {} steps)",
                 target ? "press" : "release", bestD,
                 clear ? "clear" : "no clear tick, best outcome", orb ? ", orb timing" : "",
+                nearDeathOnly ? ", near death only" : "",
                 fmtSurv(res[0].death), room(0), fmtSurv(res[bestD].death), room(bestD),
                 res[bestD].presses, sim::stepsUsed);
         }
@@ -561,6 +587,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         int idx = (isPlayer1 || !m_gameState.m_isDualMode) ? 0 : 1;
         auto& b = g_buf[idx];
         auto* p = playerFor(idx);
+        if (down != b.realHeld) noteChange(b);
         b.realHeld = down;
 
         if (!applies(p)) {
@@ -584,7 +611,13 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         // In dual mode without 2-player, one button moves both players.
         bool shared = idx == 0 && m_gameState.m_isDualMode &&
             !(m_levelSettings && m_levelSettings->m_twoPlayerMode);
-        int d = bestDelay(this, p, shared ? m_player2 : nullptr, b, target);
+        // While you spam, and in ship (by default), you're correcting all the
+        // time, so the mod stays out of the way: a release always goes through
+        // right away (it never holds longer than you), and a press only waits
+        // if it would kill you before you could react (see bestDelay).
+        bool nearDeathOnly = spamming(b) || (p->m_isShip && shipNearDeath());
+        int d = (nearDeathOnly && !target) ? 0
+            : bestDelay(this, p, shared ? m_player2 : nullptr, b, target, nearDeathOnly);
         if (d == 0) {
             setGame(target, idx);
             b.changedThisTick = true;
@@ -620,6 +653,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     // ---- 3. once per physics tick: send held-back input when its tick comes -
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         syncLayer();
+        ++g_tick;
         for (int idx = 0; idx < 2; ++idx) {
             auto& b = g_buf[idx];
             auto* p = playerFor(idx);
