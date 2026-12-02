@@ -97,10 +97,23 @@ namespace {
     GJBaseGameLayer* g_layer = nullptr;
     int g_tick = 0;
     bool g_injecting = false;
+    int g_inputSerial = 0;       // bumped whenever the game's button changes
+
+    // Debug graph colors already worked out, by absolute tick. They stay
+    // valid while you follow the predicted path with the button unchanged,
+    // so each frame only checks the ticks it hasn't colored yet.
+    struct GraphCache {
+        GJBaseGameLayer* layer = nullptr;
+        int serial = -1;
+        std::unordered_map<int, ccColor4F> color;
+        std::unordered_map<int, CCPoint> pos;
+    };
+    GraphCache g_graph;
     long long g_frameUsedUs = 0; // re-check look-ahead spent this frame
     std::string g_lastWhy;       // debug: the last decision
 
     void clearState() {
+        ++g_inputSerial; // the debug graph starts over
         for (auto& b : g_buf) {
             b.pending = false; b.recheck = false; b.rescued = false;
             b.changedThisTick = false; b.holdOkUntil = 0;
@@ -177,6 +190,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         GJBaseGameLayer::handleButton(down, kJumpButton, idx == 0);
         g_injecting = false;
         g_buf[idx].gdHeld = down;
+        ++g_inputSerial;
     }
 
     void syncLayer() {
@@ -475,8 +489,9 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     // ---- debug graph -------------------------------------------------------------
     // One dot per tick in the buffer window, along your upcoming path: green
     // where your next input (a press, or a release if you're holding) would
-    // let you survive, brighter for longer; red where it wouldn't; grey where
-    // the look-ahead ran out of time.
+    // let you survive, brighter for longer; red where it wouldn't; grey
+    // while not checked yet. Each frame checks only new ticks (3 ms at most)
+    // and keeps the rest, so the dots fill in within a few frames.
     void drawDebugGraph() {
         auto* layer = m_objectLayer;
         if (!layer) return;
@@ -499,24 +514,45 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         auto& b = g_buf[0];
         bool target = !b.gdHeld;
         int window = windowTicks();
+        auto& gc = g_graph;
+        if (gc.layer != this || gc.serial != g_inputSerial) {
+            gc.color.clear();
+            gc.pos.clear();
+            gc.layer = this;
+            gc.serial = g_inputSerial;
+        }
         sim::startClock(kDebugUs, kDebugUs + 1000);
         {
             look::Engine e(this, p, b.gdHeld, window);
             if (e.ok) {
-                for (int d = 0; d <= e.baseEnd && d < static_cast<int>(e.basePos.size()); ++d) {
-                    ccColor4F c{0.5f, 0.5f, 0.5f, 0.6f};
-                    if (!sim::overBudget()) {
-                        int room = e.room(d, target);
-                        Res r = room == kSurvived ? Res::Yes : (room < 0 ? Res::Unknown : e.savable(d, target));
-                        if (r == Res::Yes) {
-                            float f = room == kSurvived ? 1.f
-                                : std::clamp(static_cast<float>(room) / look::kHorizon, 0.f, 1.f);
-                            c = {0.1f, 0.35f + 0.65f * f, 0.15f, 0.9f};
-                        } else if (r == Res::No) {
-                            c = {1.f, 0.15f, 0.15f, 0.9f};
-                        }
+                // You left the predicted path (a moving block, a portal...):
+                // start over.
+                auto it = gc.pos.find(g_tick);
+                if (it != gc.pos.end() && ccpDistance(it->second, e.basePos[0]) > 0.5f) {
+                    gc.color.clear();
+                    gc.pos.clear();
+                }
+                std::erase_if(gc.color, [](auto const& kv) { return kv.first < g_tick; });
+                std::erase_if(gc.pos, [](auto const& kv) { return kv.first < g_tick; });
+                int n = std::min(e.baseEnd, static_cast<int>(e.basePos.size()) - 1);
+                for (int d = 0; d <= n; ++d) {
+                    int abs = g_tick + d;
+                    gc.pos[abs] = e.basePos[d];
+                    if (gc.color.count(abs) || sim::overBudget()) continue;
+                    int room = e.room(d, target);
+                    Res r = room == kSurvived ? Res::Yes : (room < 0 ? Res::Unknown : e.savable(d, target));
+                    if (r == Res::Yes) {
+                        float f = room == kSurvived ? 1.f
+                            : std::clamp(static_cast<float>(room) / look::kHorizon, 0.f, 1.f);
+                        gc.color[abs] = {0.1f, 0.35f + 0.65f * f, 0.15f, 0.9f};
+                    } else if (r == Res::No) {
+                        gc.color[abs] = {1.f, 0.15f, 0.15f, 0.9f};
                     }
-                    node->drawDot(e.basePos[d], 2.5f, c);
+                }
+                for (int d = 0; d <= n; ++d) {
+                    auto c = gc.color.find(g_tick + d);
+                    node->drawDot(e.basePos[d], 2.5f,
+                        c != gc.color.end() ? c->second : ccColor4F{0.5f, 0.5f, 0.5f, 0.6f});
                 }
             }
         }

@@ -1,3 +1,6 @@
+# v2.0.1
+- Debug Graph: dots no longer stay grey. Ticks it has already checked are kept from frame to frame while you follow the same path, so each frame only checks the new ones and every dot gets colored within a few frames. It starts over when you press or release, or leave the predicted path.
+
 # v2.0.0
 A ground-up rewrite. You stay in control, and the mod only steps in when an input would kill you or was clearly early.
 - Cube, ball, UFO, spider, swing, and presses in robot and ship: a press goes straight through if a later click (at any timing) or an orb can still save you. Otherwise it waits for the first tick where you can be saved. If no tick in the window works, it goes through as normal. Letting go before a held press was sent still gives you a tap on that tick.
