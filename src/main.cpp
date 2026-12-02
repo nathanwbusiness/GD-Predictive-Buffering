@@ -1,28 +1,21 @@
 // Predictive Input Buffering
 // ---------------------------------------------------------------------------
-// Two features work together:
+// The rule: every physics tick while you hold jump, a hidden copy of your
+// player is run ahead through the game's own movement and collision code with
+// "hold for this one tick, then let go". If that dies within the lookahead,
+// and doing the same thing one tick later would live longer, the game does not
+// see your button on this tick. This stops you jumping too early and holding
+// too long.
 //
-// 1. Early-press buffer (cube/ball/robot/spider + orbs)
-//    A jump press made while the player can't act (mid-air, before an orb) is
-//    remembered. If the player becomes able to act within the buffer window and
-//    the button has already been released, the press is replayed for one tick.
-//
-// 2. Survival lookahead (every game mode)
-//    When the jump button changes state, a hidden copy of the player is run
-//    ahead through the game's own movement and collision code. If acting right
-//    now would kill the player sooner than acting a little later, the input is
-//    held back and released on the best tick inside the buffer window (latest,
-//    middle or earliest of the safe ticks, per the settings). If acting at any
-//    point in the window is worse than never acting (e.g. an orb that sends
-//    you into spikes), the press is dropped.
+// The mod never presses for you: the game only ever sees the button down on
+// ticks where you are really holding it.
 //
 // Hook overview (GD 2.2091, Geode v6.1.0):
-//   GJBaseGameLayer::handleButton          all jump input enters here
-//   GJBaseGameLayer::checkCollisions       ground/orb contact snapshot for real players
+//   GJBaseGameLayer::handleButton          real jump input
+//   GJBaseGameLayer::processCommands       once per physics tick; decides whether the
+//                                          game sees the button on this tick
 //   GJBaseGameLayer::collisionCheckObjects filters objects the hidden player may touch
-//   GJBaseGameLayer::processCommands       once per physics tick; fires held-back
-//                                          inputs and replays buffered presses
-//   GJBaseGameLayer::update                once per rendered frame (rendered-frame unit)
+//   EnhancedGameObject activation hooks    orbs/pads the hidden player uses stay unused
 //   PlayLayer::destroyPlayer               the hidden player "dies" here instead
 //   PlayerObject::update                   records the physics step size the game uses
 //   PlayLayer::resetLevel / onQuit         clears state
@@ -40,70 +33,37 @@
 using namespace geode::prelude;
 
 namespace {
-    constexpr int kJumpButton = 1; // PlayerButton::Jump (2/3 are platformer left/right)
-    constexpr int kNoSwitch = INT_MAX / 4;
-    constexpr int kSurvived = INT_MAX;   // "lived through the whole lookahead"
-    constexpr int kStepBudget = 40000;   // max simulated steps per decision
+    constexpr int kJumpButton = 1;     // PlayerButton::Jump (2/3 are platformer left/right)
+    constexpr int kSurvived = INT_MAX; // "lived through the whole lookahead"
 
     struct PlayerBuffer {
-        // early-press buffer
-        bool pending = false;      // an early press is waiting to be replayed
-        int age = 0;               // how long it has waited, in the chosen unit
         bool realHeld = false;     // the player's real jump button state
         bool gdHeld = false;       // the jump state the game has been told about
-        bool injectedDown = false; // we sent a 1-tick press; release it next tick
-        bool canAct = false;       // snapshot taken after the last collision check
-        bool onGround = false;
-        bool onOrb = false;
-        // survival lookahead
-        bool laPending = false;    // an input is being held back
-        bool laTarget = false;     // true = press is waiting, false = release is waiting
-        int laWait = 0;            // ticks left before it fires
-        bool laTap = false;        // button was let go again while a press waited
+        int lastDecision = -1;     // for debug logging: 1 allow, 0 block
     };
 
     PlayerBuffer g_buf[2];
     GJBaseGameLayer* g_layer = nullptr;
-    bool g_injecting = false; // true while we send our own fake input
+    bool g_injecting = false; // true while we forward input from our own hooks
 
     // ---- settings (read live so changes apply immediately) ------------------
     template <class T> T setting(char const* key) { return Mod::get()->getSettingValue<T>(key); }
 
     bool enabled()         { return setting<bool>("enabled"); }
-    int  windowSize()      { return static_cast<int>(setting<int64_t>("buffer-frames")); }
+    int  lookaheadFrames() { return static_cast<int>(setting<int64_t>("lookahead-frames")); }
     bool countRendered()   { return setting<std::string>("frame-unit") == "Rendered frames"; }
-    bool bufferGround()    { return setting<bool>("buffer-ground"); }
-    bool bufferOrbs()      { return setting<bool>("buffer-orbs"); }
-    bool lookaheadOn()     { return setting<bool>("lookahead"); }
-    int  lookaheadTicks()  { return static_cast<int>(setting<int64_t>("lookahead-ticks")); }
-    bool lookaheadRelease(){ return setting<bool>("lookahead-releases"); }
-    bool dropDeadly()      { return setting<bool>("drop-deadly-presses"); }
     bool debugLog()        { return setting<bool>("debug-log"); }
 
-    enum class Timing { Latest, Middle, Earliest };
-    Timing timing() {
-        auto t = setting<std::string>("lookahead-timing");
-        if (t == "Middle of safe window") return Timing::Middle;
-        if (t == "Earliest safe tick") return Timing::Earliest;
-        return Timing::Latest;
-    }
-
-    // The buffer window converted to physics ticks (240 per second).
-    int windowTicks() {
-        int frames = windowSize();
+    // The lookahead converted to physics ticks (240 per second).
+    int lookaheadTicks() {
+        int frames = lookaheadFrames();
         if (!countRendered()) return frames;
         double interval = CCDirector::get()->getAnimationInterval();
         return std::max(1, static_cast<int>(std::lround(frames * interval * 240.0)));
     }
 
-    // Forget pending work, but keep track of what the button is doing.
-    void clearAll() {
-        for (auto& b : g_buf) {
-            bool real = b.realHeld, gd = b.gdHeld;
-            b = PlayerBuffer{};
-            b.realHeld = real;
-            b.gdHeld = gd;
-        }
+    void clearDecisions() {
+        for (auto& b : g_buf) b.lastDecision = -1;
     }
 
     // ---- game modes ---------------------------------------------------------
@@ -117,36 +77,9 @@ namespace {
         if (p->m_isSwing)  return "mode-swing";
         return "mode-cube";
     }
-    bool modeEnabled(PlayerObject* p) { return p && setting<bool>(modeKey(p)); }
 
-    // Modes where a press always does something right away (ship, UFO, wave,
-    // swing), so the early-press buffer has nothing to do there.
-    bool alwaysActs(PlayerObject* p) {
-        return p->m_isShip || p->m_isBird || p->m_isDart || p->m_isSwing;
-    }
-
-    bool touchingOrb(PlayerObject* p) {
-        return p->m_touchingRings && p->m_touchingRings->count() > 0;
-    }
-
-    bool canActNow(PlayerObject* p, PlayerBuffer const& b) {
-        if (!p || p->m_isDead) return false;
-        if (alwaysActs(p)) return true;
-        return b.onGround || b.onOrb;
-    }
-
-    bool worthBuffering(PlayerObject* p, PlayerBuffer const& b) {
-        if (!p || p->m_isDead || alwaysActs(p)) return false;
-        if (canActNow(p, b)) return false;
-        return bufferGround() || bufferOrbs();
-    }
-
-    bool validReplayMoment(PlayerBuffer const& b) {
-        return (b.onGround && bufferGround()) || (b.onOrb && bufferOrbs());
-    }
-
-    bool lookaheadApplies(PlayerObject* p) {
-        return enabled() && lookaheadOn() && p && !p->m_isDead && !p->m_isPlatformer && modeEnabled(p);
+    bool applies(PlayerObject* p) {
+        return enabled() && p && !p->m_isDead && !p->m_isPlatformer && setting<bool>(modeKey(p));
     }
 }
 
@@ -214,9 +147,9 @@ namespace sim {
 
     struct Plan {
         bool startHeld;     // button state the game currently sees
-        int switchAt;       // tick at which the button flips to `target`
-        bool target;
-        int releaseAfter;   // >= 0: flip back this many ticks after switching (a tap)
+        bool tick0;         // held on the first simulated tick?
+        bool tick1;         // held on the second?
+        bool rest;          // held from then on?
     };
 
     // Ticks survived (0 = dies on the first tick), or kSurvived.
@@ -237,11 +170,7 @@ namespace sim {
 
         int result = kSurvived;
         for (int t = 0; t < horizon; ++t) {
-            bool want = plan.startHeld;
-            if (t >= plan.switchAt) {
-                want = plan.target;
-                if (plan.releaseAfter >= 0 && t >= plan.switchAt + plan.releaseAfter) want = !plan.target;
-            }
+            bool want = t == 0 ? plan.tick0 : (t == 1 ? plan.tick1 : plan.rest);
             if (want != held) {
                 if (want) player->pushButton(PlayerButton::Jump);
                 else player->releaseButton(PlayerButton::Jump);
@@ -320,64 +249,28 @@ namespace sim {
 }
 
 namespace {
-    // Survival if the button flips to `target` after `delay` ticks.
-    int survivalIf(GJBaseGameLayer* gl, PlayerObject* p, PlayerBuffer const& b,
-                   bool target, int delay, bool tap) {
-        int cap = delay + lookaheadTicks();
-        int r = sim::run(gl, p, {b.gdHeld, delay, target, tap ? 1 : -1}, cap);
-        return r;
-    }
-
-    int survivalNever(GJBaseGameLayer* gl, PlayerObject* p, PlayerBuffer const& b) {
-        return sim::run(gl, p, {b.gdHeld, kNoSwitch, b.gdHeld, -1}, lookaheadTicks() + windowTicks());
-    }
-
     std::string fmtSurv(int s) { return s == kSurvived ? std::string("all") : std::to_string(s); }
 
-    struct Choice {
-        int delay = 0;      // ticks to hold the input back
-        bool drop = false;  // never send it
-    };
-
-    // Try every delay in the buffer window and pick the best tick to act.
-    Choice choose(GJBaseGameLayer* gl, PlayerObject* p, PlayerBuffer const& b, bool target, bool tap) {
-        Choice c;
+    // The core rule. While the button is down, the game sees it on this tick
+    // unless "hold this tick, then let go" dies within the lookahead AND
+    // "let go this tick, hold the next one, then let go" lives longer
+    // (i.e. waiting a tick actually helps).
+    bool allowHold(GJBaseGameLayer* gl, PlayerObject* p, PlayerBuffer& b) {
+        int horizon = lookaheadTicks();
         sim::stepsUsed = 0;
-
-        int now = survivalIf(gl, p, b, target, 0, tap);
-        if (now == kSurvived) return c; // acting now is already safe
-
-        int window = windowTicks();
-        int best = now, blockStart = 0, blockEnd = 0;
-        for (int d = 1; d <= window && sim::stepsUsed < kStepBudget; ++d) {
-            int s = survivalIf(gl, p, b, target, d, tap);
-            if (s < d) break; // dies while waiting: no later delay can help
-            if (s > best) { best = s; blockStart = blockEnd = d; }
-            else if (s == best && blockEnd == d - 1) blockEnd = d;
+        int now = sim::run(gl, p, {b.gdHeld, true, false, false}, horizon);
+        bool allow = true;
+        int wait = -1;
+        if (now != kSurvived) {
+            wait = sim::run(gl, p, {b.gdHeld, false, true, false}, horizon);
+            allow = wait <= now;
         }
-
-        if (target && dropDeadly()) {
-            int never = survivalNever(gl, p, b);
-            if (best < never) {
-                c.drop = true;
-                if (debugLog()) log::info("PIB lookahead: drop press (best {} < no-press {})", fmtSurv(best), fmtSurv(never));
-                return c;
-            }
+        if (debugLog() && b.lastDecision != (allow ? 1 : 0)) {
+            log::info("PIB: {} (hold now then let go: dies at {}, wait a tick: {})",
+                allow ? "allow" : "block", fmtSurv(now), wait < 0 ? std::string("-") : fmtSurv(wait));
         }
-
-        if (blockStart == 0) return c; // acting now is as good as anything later
-
-        switch (timing()) {
-            case Timing::Latest:   c.delay = blockEnd; break;
-            case Timing::Middle:   c.delay = (blockStart + blockEnd) / 2; break;
-            case Timing::Earliest: c.delay = blockStart; break;
-        }
-        if (debugLog()) {
-            log::info("PIB lookahead: hold {} {} tick(s) (now {}, best {} on ticks {}-{}, {} steps)",
-                target ? "press" : "release", c.delay, fmtSurv(now), fmtSurv(best),
-                blockStart, blockEnd, sim::stepsUsed);
-        }
-        return c;
+        b.lastDecision = allow ? 1 : 0;
+        return allow;
     }
 }
 
@@ -407,15 +300,11 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         return idx == 0 ? m_player1 : m_player2;
     }
 
-    void forward(bool down, int idx) {
-        GJBaseGameLayer::handleButton(down, kJumpButton, idx == 0);
-        g_buf[idx].gdHeld = down;
-    }
-
-    void sendFake(bool down, int idx) {
+    void setGame(bool down, int idx) {
         g_injecting = true;
-        forward(down, idx);
+        GJBaseGameLayer::handleButton(down, kJumpButton, idx == 0);
         g_injecting = false;
+        g_buf[idx].gdHeld = down;
     }
 
     void syncLayer() {
@@ -439,58 +328,13 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         auto* p = playerFor(idx);
         b.realHeld = down;
 
-        if (lookaheadApplies(p)) {
-            if (b.laPending) {
-                if (b.laTarget) {
-                    // A press is waiting. Letting go turns it into a tap;
-                    // pressing again keeps it a hold.
-                    b.laTap = !down;
-                    return;
-                }
-                // A release is waiting and the button went down again:
-                // the game still sees it held, so just cancel the release.
-                if (down) { b.laPending = false; return; }
-                return;
-            }
-
-            if (down != b.gdHeld && (down || lookaheadRelease())) {
-                auto c = choose(this, p, b, down, false);
-                if (c.drop) { b.pending = false; return; }
-                if (c.delay > 0) {
-                    b.laPending = true;
-                    b.laTarget = down;
-                    b.laWait = c.delay - 1;
-                    b.laTap = false;
-                    b.pending = false;
-                    return;
-                }
-            }
+        if (down && applies(p) && !b.gdHeld && !allowHold(this, p, b)) {
+            return; // the game doesn't see this press on this tick
         }
-
-        if (down) {
-            // A real press replaces any older buffered one.
-            b.pending = enabled() && modeEnabled(p) && worthBuffering(p, b);
-            b.age = 0;
-        }
-        b.laPending = false;
-        forward(down, idx);
+        if (down != b.gdHeld) setGame(down, idx);
     }
 
-    // ---- 2. after collisions, record whether the player can act -------------
-    int checkCollisions(PlayerObject* player, float dt, bool ignoreDamage) {
-        int ret = GJBaseGameLayer::checkCollisions(player, dt, ignoreDamage);
-        if (sim::running && player == sim::player) return ret;
-        int idx = player == m_player1 ? 0 : (player == m_player2 ? 1 : -1);
-        if (idx >= 0) {
-            auto& b = g_buf[idx];
-            b.onGround = player->m_isOnGround;
-            b.onOrb = touchingOrb(player);
-            b.canAct = canActNow(player, b);
-        }
-        return ret;
-    }
-
-    // ---- 3. the hidden player only touches what we can simulate --------------
+    // ---- 2. the hidden player only touches what we can simulate --------------
     void collisionCheckObjects(PlayerObject* player, std::vector<GameObject*>* objects, int count, float dt) {
         if (!sim::running || player != sim::player || !objects) {
             return GJBaseGameLayer::collisionCheckObjects(player, objects, count, dt);
@@ -512,80 +356,17 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         GJBaseGameLayer::collisionCheckObjects(player, &keep, static_cast<int>(keep.size()), dt);
     }
 
-    // ---- 4. once per physics tick ------------------------------------------
+    // ---- 3. once per physics tick: does the game see the button? -----------
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         syncLayer();
-        bool rendered = countRendered();
-        int window = windowSize();
-
         for (int idx = 0; idx < 2; ++idx) {
             auto& b = g_buf[idx];
             auto* p = playerFor(idx);
-
-            // Release last tick's 1-tick press, unless the real button
-            // has been pressed since (then the player is holding it).
-            if (b.injectedDown) {
-                b.injectedDown = false;
-                if (!b.realHeld && !b.laPending) sendFake(false, idx);
-            }
-
-            // Survival lookahead: fire held-back input when its tick comes.
-            if (b.laPending) {
-                bool alive = p && !p->m_isDead && enabled();
-                if (!alive) { b.laPending = false; }
-                else if (b.laWait > 0) { --b.laWait; }
-                else {
-                    b.laPending = false;
-                    if (b.laTarget) {
-                        sendFake(true, idx);
-                        if (b.laTap || !b.realHeld) b.injectedDown = true;
-                    } else if (!b.realHeld) {
-                        sendFake(false, idx);
-                    }
-                }
-            }
-
-            if (!b.pending) continue;
-            if (!enabled() || !p || p->m_isDead || !modeEnabled(p)) { b.pending = false; continue; }
-
-            if (!rendered) ++b.age;
-            if (b.age > window) { b.pending = false; continue; }
-
-            if (alwaysActs(p)) { b.pending = false; continue; }
-
-            if (validReplayMoment(b)) {
-                // Still holding: GD handles held jumps itself, don't double it.
-                if (b.realHeld) { b.pending = false; continue; }
-
-                // Don't replay into something deadly (e.g. an orb that throws
-                // you into spikes); keep waiting for a better moment instead.
-                if (lookaheadApplies(p) && dropDeadly()) {
-                    sim::stepsUsed = 0;
-                    int tap = survivalIf(this, p, b, true, 0, true);
-                    int never = survivalNever(this, p, b);
-                    if (tap < never) {
-                        if (debugLog()) log::info("PIB: skip replay (tap {} < no-press {})", fmtSurv(tap), fmtSurv(never));
-                        continue;
-                    }
-                }
-
-                b.pending = false;
-                sendFake(true, idx);
-                b.injectedDown = true;
-                log::debug("PIB: replayed buffered press for P{} after {} {}",
-                    idx + 1, b.age, rendered ? "frame(s)" : "tick(s)");
-            }
+            bool want = b.realHeld;
+            if (want && applies(p)) want = allowHold(this, p, b);
+            if (want != b.gdHeld) setGame(want, idx);
         }
-
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
-    }
-
-    // ---- 5. once per rendered frame (used when unit = Rendered frames) ------
-    void update(float dt) {
-        if (countRendered()) {
-            for (auto& b : g_buf) if (b.pending) ++b.age;
-        }
-        GJBaseGameLayer::update(dt);
     }
 };
 
@@ -609,12 +390,12 @@ class $modify(PIBPlayLayer, PlayLayer) {
     }
 
     void resetLevel() {
-        clearAll();
+        clearDecisions();
         PlayLayer::resetLevel();
     }
 
     void onQuit() {
-        clearAll();
+        for (auto& b : g_buf) b = PlayerBuffer{};
         sim::destroy();
         g_layer = nullptr;
         PlayLayer::onQuit();
@@ -634,7 +415,7 @@ namespace {
         if (!scene) return;
         if (auto* old = scene->getChildByTag(kOverlayTag)) old->removeFromParent();
 
-        int frames = windowSize();
+        int frames = lookaheadFrames();
         bool rendered = countRendered();
         double perFrameMs = rendered
             ? CCDirector::get()->getAnimationInterval() * 1000.0
@@ -675,7 +456,7 @@ $on_mod(Loaded) {
 
         bool now = !enabled();
         Mod::get()->setSettingValue<bool>("enabled", now);
-        if (!now) clearAll();
+        clearDecisions();
 
         if (Mod::get()->getSettingValue<bool>("toggle-notification")) {
             showToggleOverlay(now);
