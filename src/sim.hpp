@@ -198,6 +198,7 @@ namespace look {
     inline constexpr int kHorizon = 120;
     inline constexpr int kMaxFollowUps = 8;  // later clicks a rescue may need
     // How many ticks before a death a follow-up click is tried.
+    inline constexpr int kDenseTicks = 40;     // wave: every tick this close to a crash is tried
     inline constexpr int kOffsets[] = {1, 2, 3, 5, 7, 10, 14, 19, 25, 32, 40, 50, 62, 76, 92};
     inline constexpr int kPerOrb = 5;        // press timings tried per stretch of orb contact
     inline constexpr int kOrbTries = 10;
@@ -539,6 +540,11 @@ namespace look {
                     cands.push_back({k, act, 0});
                 };
                 int lo = last + 1;
+                // Wave gaps often need one exact tick: try every tick in the
+                // last stretch before the crash, closest first, then spaced out.
+                if (sim::player->m_isDart) {
+                    for (int k = s - 1; k >= lo && k >= s - kDenseTicks; --k) add(k, held ? 0 : 1);
+                }
                 for (int off : kOffsets) {
                     int k = s - off;
                     if (k < lo) break;

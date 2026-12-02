@@ -539,11 +539,16 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 } else if (keepRoom >= 0) {
                     int relRoom = e.room(0, false);
                     if (relRoom == kSurvived) {
-                        Res keep = e.has(1) ? e.savable(1, true, false, 0) : Res::No;
-                        release = keep == Res::No;
+                        // Only on the last tick it works: if letting go one
+                        // tick later still survives on its own, wait.
+                        int laterRoom = e.has(1) ? e.room(1, false) : 0;
+                        if (laterRoom >= 0 && laterRoom != kSurvived) {
+                            Res keep = e.has(1) ? e.savable(1, true, false, 0) : Res::No;
+                            release = keep == Res::No;
+                        }
                         if (release && debugGraph()) {
                             e.trace(0, true, e.horizon);
-                            info = fmt::format("holding crashes after {} ticks{}", keepRoom, deathInfo());
+                            info = fmt::format("holding crashes after {} ticks{}; letting go a tick later crashes too", keepRoom, deathInfo());
                         }
                     } else if (relRoom >= 0) {
                         b.holdOkUntil = g_tick + 2; // letting go doesn't clearly save you either

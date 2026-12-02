@@ -1,3 +1,7 @@
+# v2.1.5
+- Wave: when checking whether a later click can still save you, the mod tried later clicks only at a few spaced-out ticks before the crash (1, 2, 3, 5, 7, 10, 14...), so it missed exact timings that tight gaps need. It wrongly concluded nothing works, sent inputs as "no tick survives", and let go for you too early. It now tries every tick in the 40 ticks before the crash, closest first.
+- Letting go for you now only happens on the last tick it works: if letting go one tick later still survives, the mod waits. Before, a weak search could make it let go 60 to 70 ticks before the crash.
+
 # v2.1.4
 - Windows only for now: the macOS build is no longer made.
 - Fixed the main cause of the bad wave decisions: whenever the look-ahead rewound the hidden player to a moment where the button was held, it forgot the button was held, so a held wave went down instead of up. Every "what if I keep holding" check was wrong, which led to "no tick survives", needless waits and rescue releases into spikes. The hidden player now presses again after each rewind (with orbs out of reach) and keeps the rest of its press state.
