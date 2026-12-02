@@ -5,7 +5,7 @@ Lets your inputs be early. Press or let go a little before you need to, and the 
 ## How it works
 When you press or let go of jump, the game doesn't see the change right away. The mod runs a hidden copy of your player ahead through the game's own physics for every tick in the **Buffer Window** and sends your input on the earliest tick that is **clear**:
 
-1. **No later tick gives you clearly more room.** "Room" is how long you'd last after the input if you did nothing else. If waiting a few ticks gives you much more room than the time spent waiting, it waits. "Much more" means more than the **Reaction Time** setting.
+1. **No later tick gives you clearly more room.** "Room" is how long you'd last after the input if you did nothing else except press the orbs you pass (at any timing, including a fresh press on a black orb right after a yellow one). If waiting a few ticks gives you much more room than the time spent waiting, it waits. "Much more" means more than the **Reaction Time** setting.
 2. **You can still be saved after it.** Some follow-up input at least Reaction Time later, or a press on an orb at any point in its timing, keeps you alive.
 
 If no tick in the window is clear, it uses the tick that survives longest.

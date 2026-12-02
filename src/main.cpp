@@ -264,8 +264,10 @@ namespace sim {
 }
 
 namespace {
-    constexpr int kMaxRepairs = 8; // follow-up inputs tried per candidate
-    constexpr int kOrbTries = 8;   // orb-contact ticks tried per follow-up
+    constexpr int kMaxRepairs = 8;    // follow-up inputs tried per candidate
+    constexpr int kMaxOrbRepairs = 4; // follow-up orb presses tried when measuring room
+    constexpr int kPerOrb = 5;        // press timings tried per stretch of orb contact
+    constexpr int kOrbTries = 10;     // orb press timings tried per follow-up
     // How many ticks before a death a follow-up press/release is tried.
     constexpr int kRepairOffsets[] = {1, 3, 6, 10, 16, 24, 36, 54};
 
@@ -295,36 +297,48 @@ namespace {
         for (size_t t = k; t < sc.size(); ++t) sc[t] = held;
     }
 
-    // Orb-contact ticks strictly between lo and hi, at most kOrbTries of them.
+    // Press timings on orbs strictly between lo and hi: a few spread over each
+    // stretch of orb contact (first, last and in between), kOrbTries at most.
     std::vector<int> orbCandidates(std::vector<int> orbs, int lo, int hi) {
         std::sort(orbs.begin(), orbs.end());
         orbs.erase(std::unique(orbs.begin(), orbs.end()), orbs.end());
-        std::vector<int> in;
-        for (int k : orbs) if (k > lo && k < hi) in.push_back(k);
-        if (static_cast<int>(in.size()) <= kOrbTries) return in;
         std::vector<int> out;
-        for (int i = 0; i < kOrbTries; ++i)
-            out.push_back(in[i * (in.size() - 1) / (kOrbTries - 1)]);
+        for (size_t i = 0; i < orbs.size() && static_cast<int>(out.size()) < kOrbTries;) {
+            size_t j = i;
+            while (j + 1 < orbs.size() && orbs[j + 1] == orbs[j] + 1) ++j;
+            int a = std::max(orbs[i], lo + 1), z = std::min(orbs[j], hi - 1);
+            for (int m = 0; a <= z && m < kPerOrb; ++m) {
+                int k = a + (z - a) * m / (kPerOrb - 1);
+                if (out.empty() || out.back() != k) out.push_back(k);
+            }
+            i = j + 1;
+        }
+        if (static_cast<int>(out.size()) > kOrbTries) out.resize(kOrbTries);
         return out;
     }
 
     // "Can you still be saved?" Sends the change on tick d, then lets a
-    // follow-up player react: whenever the run dies, try one more press or
-    // release, at least `reaction` ticks after the previous input or on any
-    // tick touching an orb (an orb press can be timed), keep the one that
-    // lives longest, and repeat. Returns kSurvived if you can be saved.
-    int salvage(Ctx& ctx, int d, bool target, int horizon, int reaction) {
+    // follow-up player react: whenever the run dies, try one more input and
+    // keep the one that lives longest, then repeat. Follow-ups are a press or
+    // release at least `reaction` ticks after the previous input, or a press
+    // on an orb at any timing (a fresh press if you're holding into it, e.g. a
+    // black orb right after a yellow one). With `orbsOnly`, only orb presses
+    // are tried. Returns kSurvived if you can be saved.
+    int salvage(Ctx& ctx, int d, bool target, int horizon, int reaction, bool orbsOnly) {
         sim::Schedule sched(d + horizon, ctx.startHeld);
         holdFrom(sched, d, target);
         int s = ctx.survival(sched);
         std::vector<int> orbs = ctx.orbs;
         int last = d;
-        for (int i = 0; i < kMaxRepairs && s != kSurvived; ++i) {
+        int maxRepairs = orbsOnly ? kMaxOrbRepairs : kMaxRepairs;
+        for (int i = 0; i < maxRepairs && s != kSurvived; ++i) {
             std::vector<std::pair<int, bool>> tries; // tick, on an orb
-            for (int off : kRepairOffsets) {
-                int k = s - off;
-                if (k < last + reaction) break;
-                tries.push_back({k, false});
+            if (!orbsOnly) {
+                for (int off : kRepairOffsets) {
+                    int k = s - off;
+                    if (k < last + reaction) break;
+                    tries.push_back({k, false});
+                }
             }
             for (int k : orbCandidates(orbs, last, s)) tries.push_back({k, true});
             if (tries.empty()) break; // dies before you could do anything
@@ -332,22 +346,19 @@ namespace {
             int best = s, bestK = -1;
             sim::Schedule bestSched;
             std::vector<int> bestOrbs;
-            auto consider = [&](sim::Schedule const& sc, int k) {
-                int s2 = ctx.survival(sc);
-                if (s2 > best) { best = s2; bestK = k; bestSched = sc; bestOrbs = ctx.orbs; }
-            };
             for (auto [k, orb] : tries) {
                 if (sim::stepsUsed >= kStepBudget) break;
                 sim::Schedule sc = sched;
-                holdFrom(sc, k, !sched[k]); // press if released, let go if held
-                consider(sc, k);
-                // Holding into an orb: also try a fresh press on it.
-                if (orb && sched[k] && k - 1 > last && best != kSurvived) {
-                    sim::Schedule tap = sched;
-                    tap[k - 1] = 0;
-                    holdFrom(tap, k, true);
-                    consider(tap, k);
+                if (!orb || !sched[k]) {
+                    holdFrom(sc, k, !sched[k]); // press if released, let go if held
+                } else if (k - 1 > last) {
+                    sc[k - 1] = 0;              // holding into an orb: let go a tick
+                    holdFrom(sc, k, true);      // and press it fresh
+                } else {
+                    continue;
                 }
+                int s2 = ctx.survival(sc);
+                if (s2 > best) { best = s2; bestK = k; bestSched = std::move(sc); bestOrbs = ctx.orbs; }
                 if (best == kSurvived) break;
             }
             if (bestK < 0) break;
@@ -359,10 +370,11 @@ namespace {
         return s;
     }
 
-    // Picks the delay (in ticks) for a press/release. For every tick in the
+    // Picks the delay (in ticks) for a press/release. For each tick in the
     // buffer window it measures your room: how long you'd last after the
-    // change if you did nothing else. The change is sent on the earliest tick
-    // that is clear:
+    // change with no other input except orb presses (an orb press can always
+    // be timed), capped at the survival check. The change is sent on the
+    // earliest tick that is clear:
     //   - no later tick gives clearly more room (more than the ticks waited
     //     plus the reaction time), so an early click into a tight gap waits
     //     for the tick that threads it, while in open space it goes through;
@@ -378,38 +390,42 @@ namespace {
         sim::stepsUsed = 0;
         Ctx ctx{gl, p, other, b.gdHeld, {}};
 
-        std::vector<int> death, room;
-        for (int d = 0; d <= window; ++d) {
-            if (d > 0 && sim::stepsUsed >= kStepBudget / 2) break;
-            sim::Schedule sc(d + horizon, ctx.startHeld);
-            holdFrom(sc, d, target);
-            int s = ctx.survival(sc);
-            if (s != kSurvived && s < d) break; // dies before it would be sent
-            death.push_back(s);
-            room.push_back(s == kSurvived ? horizon : s - d);
-        }
-        int n = static_cast<int>(room.size());
-        if (n == 0) return 0;
+        // Survival per candidate tick with only orb presses as follow-ups,
+        // measured as needed.
+        std::vector<int> death;
+        int limit = window; // last usable candidate tick
+        auto known = [&](int d) {
+            while (d <= limit && static_cast<int>(death.size()) <= d) {
+                int e = static_cast<int>(death.size());
+                int s = (e > 0 && sim::stepsUsed >= kStepBudget * 2 / 3)
+                    ? -1 : salvage(ctx, e, target, horizon, reaction, true);
+                if (s != kSurvived && s < e) { limit = e - 1; break; } // out of budget, or dies before it would be sent
+                death.push_back(s);
+            }
+            return d <= limit;
+        };
+        auto room = [&](int d) { return death[d] == kSurvived ? horizon : death[d] - d; };
 
         int bestD = -1;
-        for (int d = 0; d < n && bestD < 0; ++d) {
+        for (int d = 0; bestD < 0 && known(d); ++d) {
+            if (death[d] == kSurvived) { bestD = d; break; } // full room, and orb presses alone save you
             bool better = false;
-            for (int e = d + 1; e < n && !better; ++e)
-                better = room[e] - room[d] > (e - d) + reaction;
+            for (int e = d + 1; !better && known(e); ++e)
+                better = room(e) - room(d) > (e - d) + reaction;
             if (better) continue;
             if (sim::stepsUsed >= kStepBudget) break;
-            if (salvage(ctx, d, target, horizon, reaction) == kSurvived) bestD = d;
+            if (salvage(ctx, d, target, horizon, reaction, false) == kSurvived) bestD = d;
         }
         bool clear = bestD >= 0;
         if (!clear) {
             bestD = 0;
-            for (int d = 1; d < n; ++d) if (death[d] > death[bestD]) bestD = d;
+            for (int d = 1; d < static_cast<int>(death.size()); ++d) if (death[d] > death[bestD]) bestD = d;
         }
 
         if (debugLog() && (bestD > 0 || !clear)) {
             log::info("PIB: {} sent {} tick(s) late ({}; now: {}, room {}; sent: {}, room {}; {} steps)",
                 target ? "press" : "release", bestD, clear ? "clear" : "no clear tick, longest survival",
-                fmtSurv(death[0]), room[0], fmtSurv(death[bestD]), room[bestD], sim::stepsUsed);
+                fmtSurv(death[0]), room(0), fmtSurv(death[bestD]), room(bestD), sim::stepsUsed);
         }
         return bestD;
     }

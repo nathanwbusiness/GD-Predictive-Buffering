@@ -1,3 +1,7 @@
+# v1.5.1
+- Orb combos: when judging a press, the mod now counts a fresh press on the next orb (e.g. a black orb right after a yellow one) as something you'll do, at any timing on that orb. Pressing the first orb is no longer held back just because holding through the second orb would kill you.
+- On an orb, the look-ahead only ever adds a press, never a free release.
+
 # v1.5.0
 - New timing rule: a press or release now goes through on the earliest tick that is clear, instead of the tick that survives longest. A tick is clear when no later tick in the buffer window gives you clearly more room, and you can still save yourself afterwards.
 - Tight gaps: an early click into a gap still waits for the tick that threads it.
