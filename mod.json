@@ -6,7 +6,7 @@
 	},
 	"id": "nathan.predictive-input-buffer",
 	"name": "Predictive Input Buffering",
-	"version": "v1.4.0",
+	"version": "v1.4.1",
 	"developer": "Nathan",
 	"description": "Lets your presses and releases be early: each one reaches the game on the tick (within the buffer window) that keeps you alive longest.",
 	"tags": [

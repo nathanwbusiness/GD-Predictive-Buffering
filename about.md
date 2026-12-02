@@ -9,6 +9,14 @@ When you press or let go of jump, the game doesn't see the change right away. Th
 - **Let go early**: your hold is extended until the best release tick.
 - **Orbs**: a press that would send you into spikes from an orb waits until it's safe.
 
+## Game modes
+The same timing applies to every mode, and each can be turned off on its own:
+- **Wave, ship, swing**: both when you start holding and when you let go matter, so both are timed.
+- **Cube, ball, UFO, spider**: the press is what counts and gets timed. Letting go early can still be extended if staying held (e.g. an auto-jump on landing) keeps you alive longer.
+- **Robot**: the press is timed, and the release too, which effectively picks the jump height that survives.
+- **Orbs and pads**: covered in every mode; a press that would use an orb into spikes waits until it's safe.
+- **Dual mode**: when one button moves both players, it keeps both alive. Platformer levels are left alone.
+
 It never cuts your hold short, never makes up a press you didn't make, and can only move inputs later, never earlier.
 
 ## Settings

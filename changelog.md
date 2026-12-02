@@ -1,3 +1,6 @@
+# v1.4.1
+- Dual mode: when one button controls both players, the timing now keeps both of them alive (it used to only check player 1).
+
 # v1.4.0
 - New timing model: when you press or let go, the change reaches the game on the tick within the buffer window that keeps you alive longest (earliest tick on ties). Early presses wait for the best tick; early releases extend the hold to the best tick.
 - The mod no longer cuts a hold short, and never makes up a press you did not make.
