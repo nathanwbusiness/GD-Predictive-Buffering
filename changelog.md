@@ -1,3 +1,7 @@
+# v1.5.3
+- Fix a crash when playtesting in the level editor: the hidden look-ahead player was set up as if it were in a normal level.
+- The mod now works in editor playtests too. There, hazards don't kill you, so a hit on the hidden player counts as its death.
+
 # v1.5.2
 - Orb timing: when a press would use an orb right away, it now only goes through on that orb's best timing (survives, with the fewest extra presses, or lives longest). An early click on an orb that has to be hit late waits for the late timing.
 - Two orbs where the first must be skipped: a click on the first orb waits for the second one if that's within the buffer window.

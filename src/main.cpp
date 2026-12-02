@@ -23,11 +23,14 @@
 //   PlayLayer::destroyPlayer               the hidden player "dies" here instead
 //   PlayerObject::update                   records the physics step size the game uses
 //   PlayLayer::resetLevel / onQuit         clears state
+//   LevelEditorLayer::playerTookDamage     the hidden player "dies" here in editor playtests
+//   LevelEditorLayer::onStopPlaytest       clears state
 // ---------------------------------------------------------------------------
 
 #include <Geode/Geode.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
+#include <Geode/modify/LevelEditorLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
 #include <Geode/modify/EnhancedGameObject.hpp>
 #include <Geode/modify/RingObject.hpp>
@@ -127,7 +130,9 @@ namespace sim {
         destroy();
         holder = CCLayer::create();
         holder->retain();
-        player = PlayerObject::create(1, 1, gl, holder, true);
+        // The last argument tells the player it's in a real level (PlayLayer);
+        // in the editor it must be false, like the editor's own players.
+        player = PlayerObject::create(1, 1, gl, holder, typeinfo_cast<PlayLayer*>(gl) != nullptr);
         if (!player) { holder->release(); holder = nullptr; return false; }
         player->retain();
         holder->addChild(player);
@@ -682,6 +687,26 @@ class $modify(PIBPlayLayer, PlayLayer) {
         sim::destroy();
         g_layer = nullptr;
         PlayLayer::onQuit();
+    }
+};
+
+// Editor playtests: hazards don't kill you there, they only flash the player
+// ("took damage"). Count that as the hidden player's death, and keep the
+// editor's own handling away from it. Stopping the playtest clears our state.
+class $modify(PIBEditorLayer, LevelEditorLayer) {
+    void playerTookDamage(PlayerObject* player) {
+        if (sim::running && player == sim::player) {
+            sim::died = true;
+            return;
+        }
+        LevelEditorLayer::playerTookDamage(player);
+    }
+
+    void onStopPlaytest() {
+        for (auto& b : g_buf) b = PlayerBuffer{};
+        sim::destroy();
+        g_layer = nullptr;
+        LevelEditorLayer::onStopPlaytest();
     }
 };
 
