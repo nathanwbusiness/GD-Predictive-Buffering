@@ -36,6 +36,7 @@
 #include <Geode/modify/RingObject.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <climits>
 #include <cmath>
 
@@ -45,7 +46,7 @@ namespace {
     constexpr int kJumpButton = 1;     // PlayerButton::Jump (2/3 are platformer left/right)
     constexpr int kSurvived = INT_MAX; // "lived through the whole lookahead"
 
-    constexpr int kStepBudget = 40000; // max simulated steps per decision
+    constexpr int kStepBudget = 30000; // max simulated steps per decision
 
     struct PlayerBuffer {
         bool realHeld = false;       // the player's real jump button state
@@ -54,10 +55,13 @@ namespace {
         bool target = false;         // what it will set the button to
         int wait = 0;                // ticks until it reaches the game
         bool changedThisTick = false;// we already changed the button this tick
+        int changes[4] = {};         // ticks of your last real presses/releases, oldest first
+        int nChanges = 0;
     };
 
     PlayerBuffer g_buf[2];
     GJBaseGameLayer* g_layer = nullptr;
+    int g_tick = 0; // physics ticks seen, for timing your inputs
     bool g_injecting = false; // true while we forward input from our own hooks
 
     // ---- settings (read live so changes apply immediately) ------------------
@@ -67,6 +71,27 @@ namespace {
     int  windowFrames()    { return static_cast<int>(setting<int64_t>("buffer-window")); }
     int  survivalTicks()   { return static_cast<int>(setting<int64_t>("survival-ticks")); }
     int  reactionTicks()   { return static_cast<int>(setting<int64_t>("reaction-ticks")); }
+    bool spamDetection()   { return setting<bool>("spam-detection"); }
+    int  spamMs()          { return static_cast<int>(setting<int64_t>("spam-interval")); }
+    bool shipNearDeath()   { return setting<std::string>("ship-timing") == "Only near death"; }
+    int  thinkMs()         { return static_cast<int>(setting<int64_t>("think-time")); }
+
+    // Remember when you pressed or let go.
+    void noteChange(PlayerBuffer& b) {
+        if (b.nChanges == 4) {
+            for (int i = 0; i < 3; ++i) b.changes[i] = b.changes[i + 1];
+            b.nChanges = 3;
+        }
+        b.changes[b.nChanges++] = g_tick;
+    }
+
+    // Spamming: your last 4 presses/releases (this one included) came on
+    // average less than the Spam Speed setting apart.
+    bool spamming(PlayerBuffer const& b) {
+        if (!spamDetection() || b.nChanges < 4) return false;
+        double spanTicks = b.changes[3] - b.changes[0];
+        return spanTicks / 3.0 * (1000.0 / 240.0) <= spamMs();
+    }
     bool countRendered()   { return setting<std::string>("frame-unit") == "Rendered frames"; }
     bool debugLog()        { return setting<bool>("debug-log"); }
 
@@ -109,6 +134,24 @@ namespace sim {
     bool unknown = false;           // touched something we don't simulate (portal, coin...)
     float stepDt = 0.25f;           // overwritten with the game's real step size
     int stepsUsed = 0;
+
+    // Time limit per decision, so a click never causes a lag spike. Past the
+    // soft deadline no new runs start; past the hard one a run is abandoned
+    // (timedOut) and the input simply goes through.
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point softDeadline, hardDeadline;
+    bool timedOut = false;
+
+    void startClock(int ms) {
+        auto now = Clock::now();
+        softDeadline = now + std::chrono::microseconds(ms * 1000);
+        hardDeadline = now + std::chrono::microseconds(ms * 2000);
+        timedOut = false;
+        stepsUsed = 0;
+    }
+    bool overBudget() {
+        return timedOut || stepsUsed >= kStepBudget || Clock::now() > softDeadline;
+    }
 
     // Orbs/pads the hidden player used. They are tracked here instead of on
     // the objects, so the real player can still use them.
@@ -206,6 +249,7 @@ namespace sim {
             player->update(stepDt);
             gl->checkCollisions(player, stepDt, false);
             ++stepsUsed;
+            if ((t & 7) == 7 && Clock::now() > hardDeadline) { timedOut = true; break; }
             if (died) { result = t; break; }
             if (unknown) break; // can't see past this: count it as surviving
             if (player->m_touchingRings && player->m_touchingRings->count() > 0) orbTicks.push_back(t);
@@ -379,7 +423,7 @@ namespace {
             sim::Schedule bestSched;
             std::vector<int> bestOrbs;
             for (auto [k, orb] : tries) {
-                if (sim::stepsUsed >= kStepBudget) break;
+                if (sim::overBudget()) break;
                 sim::Schedule sc = sched;
                 if (!orb || !sched[k]) {
                     holdFrom(sc, k, !sched[k]); // press if released, let go if held
@@ -422,12 +466,21 @@ namespace {
     // If no tick qualifies, the best outcome is used.
     // `other` is the second player when one button controls both (dual mode
     // without 2-player): then the worse of the two counts.
+    // How much the mod may hold an input back.
+    enum class Style {
+        Clear,     // wave: wait for the clear tick (room comparison, orb timing)
+        NearDeath, // spamming, ship: wait only if you couldn't react in time
+        AnyWay,    // cube-like modes: wait only if no later inputs at all could save you
+    };
+
     int bestDelay(GJBaseGameLayer* gl, PlayerObject* p, PlayerObject* other,
-                  PlayerBuffer const& b, bool target) {
+                  PlayerBuffer const& b, bool target, Style style) {
         int window = windowTicks();
         int horizon = survivalTicks();
-        int reaction = reactionTicks();
-        sim::stepsUsed = 0;
+        // AnyWay: follow-up inputs may come on any later tick, not just after
+        // your reaction time ("any conceivable way to survive").
+        int reaction = style == Style::AnyWay ? 1 : reactionTicks();
+        sim::startClock(thinkMs());
         Ctx ctx{gl, p, other, b.gdHeld, {}};
 
         // Outcome per candidate tick (orb presses only as follow-ups), measured as needed.
@@ -436,7 +489,7 @@ namespace {
         auto known = [&](int d) {
             while (d <= limit && static_cast<int>(res.size()) <= d) {
                 int e = static_cast<int>(res.size());
-                if (e > 0 && sim::stepsUsed >= kStepBudget * 2 / 3) { limit = e - 1; break; }
+                if (e > 0 && sim::overBudget()) { limit = e - 1; break; }
                 Outcome o = salvage(ctx, e, target, horizon, reaction, true);
                 if (o.death != kSurvived && o.death < e) { limit = e - 1; break; } // dies before it would be sent
                 res.push_back(o);
@@ -446,7 +499,7 @@ namespace {
         auto room = [&](int d) { return res[d].death == kSurvived ? horizon : res[d].death - d; };
         auto savable = [&](int d) {
             if (res[d].death == kSurvived) return true;
-            if (sim::stepsUsed >= kStepBudget) return false;
+            if (sim::overBudget()) return false;
             return salvage(ctx, d, target, horizon, reaction, false).death == kSurvived;
         };
 
@@ -454,13 +507,15 @@ namespace {
         bool orb = false;
         for (int d = 0; bestD < 0 && known(d); ++d) {
             bool better = false;
-            if (res[d].firstRing < d + reaction) {
+            if (style != Style::AnyWay && res[d].firstRing < d + reaction) {
                 for (int e = d + 1; !better && known(e); ++e) better = beats(res[e], res[d]);
                 if (!better && savable(d)) { bestD = d; orb = true; }
                 continue;
             }
             if (res[d].death == kSurvived) { bestD = d; break; } // full room, and orb presses alone save you
-            for (int e = d + 1; !better && known(e); ++e)
+            // NearDeath / AnyWay: skip the room comparison, so the input goes
+            // through unless you couldn't be saved after it.
+            for (int e = d + 1; style == Style::Clear && !better && known(e); ++e)
                 better = room(e) - room(d) > (e - d) + reaction;
             if (!better && savable(d)) bestD = d;
         }
@@ -469,11 +524,19 @@ namespace {
             bestD = 0;
             for (int d = 1; d < static_cast<int>(res.size()); ++d) if (beats(res[d], res[bestD])) bestD = d;
         }
+        if (sim::timedOut) {
+            // A single run hit the time limit: the results can't be trusted, so
+            // don't interfere and send the input now.
+            if (debugLog()) log::info("PIB: {} sent now (look-ahead hit the time limit after {} steps)",
+                target ? "press" : "release", sim::stepsUsed);
+            return 0;
+        }
 
         if (debugLog() && (bestD > 0 || !clear)) {
-            log::info("PIB: {} sent {} tick(s) late ({}{}; now: {}, room {}; sent: {}, room {}, {} follow-up press(es); {} steps)",
+            log::info("PIB: {} sent {} tick(s) late ({}{}{}; now: {}, room {}; sent: {}, room {}, {} follow-up press(es); {} steps)",
                 target ? "press" : "release", bestD,
                 clear ? "clear" : "no clear tick, best outcome", orb ? ", orb timing" : "",
+                style == Style::AnyWay ? ", any way to survive" : style == Style::NearDeath ? ", near death only" : "",
                 fmtSurv(res[0].death), room(0), fmtSurv(res[bestD].death), room(bestD),
                 res[bestD].presses, sim::stepsUsed);
         }
@@ -561,6 +624,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         int idx = (isPlayer1 || !m_gameState.m_isDualMode) ? 0 : 1;
         auto& b = g_buf[idx];
         auto* p = playerFor(idx);
+        if (down != b.realHeld) noteChange(b);
         b.realHeld = down;
 
         if (!applies(p)) {
@@ -584,7 +648,23 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         // In dual mode without 2-player, one button moves both players.
         bool shared = idx == 0 && m_gameState.m_isDualMode &&
             !(m_levelSettings && m_levelSettings->m_twoPlayerMode);
-        int d = bestDelay(this, p, shared ? m_player2 : nullptr, b, target);
+        // While you spam, and in ship (by default), you're correcting all the
+        // time, so the mod stays out of the way: a release always goes through
+        // right away (it never holds longer than you), and a press only waits
+        // if it would kill you before you could react (see bestDelay).
+        bool nearDeathOnly = spamming(b) || (p->m_isShip && shipNearDeath());
+        // Holding longer than you is only allowed where how long you hold
+        // matters (wave direction, robot jump height, ship on Full timing).
+        // In cube, ball, UFO, spider and swing it could only add an action you
+        // didn't make, like a spider teleport or cube jump when you land.
+        bool holdMatters = p->m_isDart || p->m_isRobot || (p->m_isShip && !shipNearDeath());
+        // Cube, ball, UFO, robot, spider and swing: an input is only held back
+        // if it would kill you no matter what you did afterwards. If any way to
+        // survive exists, it goes through right away.
+        bool cubeLike = !p->m_isShip && !p->m_isDart;
+        Style style = cubeLike ? Style::AnyWay : nearDeathOnly ? Style::NearDeath : Style::Clear;
+        int d = (!target && (nearDeathOnly || !holdMatters)) ? 0
+            : bestDelay(this, p, shared ? m_player2 : nullptr, b, target, style);
         if (d == 0) {
             setGame(target, idx);
             b.changedThisTick = true;
@@ -600,7 +680,8 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         if (!sim::running || player != sim::player || !objects) {
             return GJBaseGameLayer::collisionCheckObjects(player, objects, count, dt);
         }
-        std::vector<GameObject*> keep;
+        static std::vector<GameObject*> keep; // reused: this runs every simulated step
+        keep.clear();
         auto rect = player->getObjectRect();
         int n = std::min<int>(count, static_cast<int>(objects->size()));
         for (int i = 0; i < n; ++i) {
@@ -620,6 +701,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     // ---- 3. once per physics tick: send held-back input when its tick comes -
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         syncLayer();
+        ++g_tick;
         for (int idx = 0; idx < 2; ++idx) {
             auto& b = g_buf[idx];
             auto* p = playerFor(idx);
@@ -663,10 +745,31 @@ class $modify(PIBPlayer, PlayerObject) {
         PlayerObject::ringJump(ring, skipCheck);
     }
 
-    // The circle a player bursts when using an orb: never for the hidden one.
+    // Effects the hidden player would draw into the level: never shown.
+    // (The spider teleport line made one click look like several teleports.)
     void spawnCircle() {
         if (sim::isSim(this)) return;
         PlayerObject::spawnCircle();
+    }
+    void playSpiderDashEffect(CCPoint from, CCPoint to) {
+        if (sim::isSim(this)) return;
+        PlayerObject::playSpiderDashEffect(from, to);
+    }
+    void playBumpEffect(int objectType, GameObject* object) {
+        if (sim::isSim(this)) return;
+        PlayerObject::playBumpEffect(objectType, object);
+    }
+    void spawnPortalCircle(ccColor3B color, float startRadius) {
+        if (sim::isSim(this)) return;
+        PlayerObject::spawnPortalCircle(color, startRadius);
+    }
+    void spawnScaleCircle() {
+        if (sim::isSim(this)) return;
+        PlayerObject::spawnScaleCircle();
+    }
+    void spawnDualCircle() {
+        if (sim::isSim(this)) return;
+        PlayerObject::spawnDualCircle();
     }
 };
 
