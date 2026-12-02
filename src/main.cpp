@@ -290,7 +290,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             g_in.fromTick = g_inOurCmd;
             g_in.sentTick = g_tick;
             g_in.sentStep = m_currentStep;
-            g_in.real.push_back(m_player1->m_position);
+            g_in.real.push_back(m_player1->getPosition());
         }
         size_t before = m_queuedButtons.size();
         g_injecting = true;
@@ -598,7 +598,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         }
         if (g_in.active) {
             g_in.upd.push_back(g_curUpd.empty() ? "-" : g_curUpd);
-            g_in.real.push_back(m_player1 ? m_player1->m_position : CCPoint{});
+            g_in.real.push_back(m_player1 ? m_player1->getPosition() : CCPoint{});
             if (g_in.real.size() >= 8) flushInput();
         }
         g_curUpd.clear();
@@ -668,7 +668,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         if (pr.layer == this && pr.serial == g_inputSerial) {
             if (pr.done) return;
             int rel = g_tick - pr.start;
-            CCPoint real = p->m_position;
+            CCPoint real = p->getPosition();
             bool any = false;
             for (int v = 0; v < kVariants; ++v) {
                 if (pr.firstOff[v] >= 0) continue;
@@ -709,7 +709,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             look::Engine e(this, p, held, 0, h);
             if (e.ok) {
                 look::Trace tr = e.trace(0, held, h);
-                pr.pos[0] = std::move(tr.phys);
+                pr.pos[0] = std::move(tr.pos);
                 if (g_in.active && g_in.hid.empty()) g_in.hid = pr.pos[0];
                 pr.death = tr.death;
                 pr.killer = deathInfo();
@@ -717,11 +717,11 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         }
         {
             look::Engine e(this, p, !held, 1, h);
-            if (e.ok && e.has(1)) pr.pos[1] = e.trace(1, held, h).phys;
+            if (e.ok && e.has(1)) pr.pos[1] = e.trace(1, held, h).pos;
         }
         {
             look::Engine e(this, p, held, 0, h, true);
-            if (e.ok) pr.pos[2] = e.trace(0, held, h).phys;
+            if (e.ok) pr.pos[2] = e.trace(0, held, h).pos;
         }
         CCPoint np = p->getPosition();
         ++st.interpChecks;
@@ -898,7 +898,7 @@ class $modify(PIBPlayer, PlayerObject) {
         g_in.appliedStep = m_gameLayer->m_currentStep;
         g_in.appliedInTick = g_inOrigCmd;
         g_in.appliedBetween = m_gameLayer->m_isBetweenSteps;
-        g_in.appliedPos = m_position;
+        g_in.appliedPos = getPosition();
     }
     bool pushButton(PlayerButton button) {
         noteApplied(button, true);
