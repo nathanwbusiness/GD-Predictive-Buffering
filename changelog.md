@@ -1,3 +1,10 @@
+# v1.7.0
+- New fast look-ahead (Fast Look-ahead setting, on by default). The hidden look-ahead player is saved on every tick, the same way practice-mode checkpoints save you, so each candidate tick and each follow-up input starts from its own tick instead of replaying everything before it.
+- Paths that end up in the same spot on the same tick (same height, speed, mode, ground state, button and orbs used) are merged, and their result is reused. A cube press anywhere in mid-air, or two jumps that land on the same block, are now checked once.
+- Follow-up inputs are searched properly: the ones that don't help are dropped, the rest are tried best first and with backtracking, and the search stops as soon as a way out is found. It also tries more follow-up timings than before (15 instead of 8).
+- Debug Log now shows how long each decision's look-ahead took (steps, ms and microseconds per step), and double-checks every fast result by replaying it the slow way. If a fast result is ever wrong, it logs a warning; please send that log.
+- Turn Fast Look-ahead off to get the v1.6 look-ahead back. Dual mode with one button for both players still uses the v1.6 look-ahead.
+
 # v1.6.2
 - Fix: an early cube jump (e.g. into a triple spike) went straight through again in busy levels. The look-ahead ran out of time before it could check later ticks, and then let the input through.
 - Cube, ball, UFO, robot, spider and swing: the mod now only checks "can you survive if this goes through now?" and, if not, checks again on each following tick until it can. That's far cheaper than checking the whole buffer window up front, so a longer Survival Check is affordable. The check tries a tap first, then holding, then follow-up inputs. A held-back input is sent once you can survive, once waiting stops helping, or when the buffer window ends.

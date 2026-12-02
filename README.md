@@ -36,6 +36,8 @@ The rule: when the button changes, every tick in the buffer window is simulated 
 
 Cube, ball, UFO, robot, spider and swing only check "now": a tap, then holding, then follow-up inputs on any later tick. If none survives, the change is checked again on each following tick and sent once one survives, once waiting stops helping (you'd die sooner than before), or when the buffer window ends. These re-checks share Max Look-ahead Time per frame.
 
+With Fast Look-ahead on (the default), the hidden player is saved with `PlayerObject::saveToCheckpoint` on every simulated tick and restored with `loadFromCheckpoint`, so candidates and follow-ups start from their own tick. Each state (tick, position, y velocity, mode, ground/buffer flags, button, orbs used) is hashed; a path that reaches a state already searched reuses its result instead of simulating on. Follow-ups that die no later are dropped, the rest are searched best first with backtracking until one survives or time runs out. Debug Log replays each fast result without snapshots and warns on a mismatch.
+
 ## Notes and limitations
 - On Mac keyboards F8 is a media key by default, so press **fn+F8**, or rebind the hotkey in the mod settings.
 - **Not compiled or tested in-game yet.** Function signatures were checked against the Geode v6.1.0 headers and the 2.2091 bindings, but run the CI build and test on a few levels first.

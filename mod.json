@@ -6,7 +6,7 @@
 	},
 	"id": "nathan.predictive-input-buffer",
 	"name": "Predictive Input Buffering",
-	"version": "v1.6.2",
+	"version": "v1.7.0",
 	"developer": "Nathan",
 	"description": "Lets your presses and releases be early: each one waits (within the buffer window) until it is clear, then reaches the game.",
 	"tags": [
@@ -195,10 +195,16 @@
 			"type": "title",
 			"name": "Advanced"
 		},
+		"fast-lookahead": {
+			"type": "bool",
+			"name": "Fast Look-ahead",
+			"description": "Save the hidden look-ahead player on every tick (like practice-mode checkpoints) and reuse results when two paths end up in the same spot, so the mod can look much further ahead for the same lag. Turn off to go back to the slower v1.6 look-ahead if something seems wrong (and please report it).",
+			"default": true
+		},
 		"debug-log": {
 			"type": "bool",
 			"name": "Debug Log",
-			"description": "Write each delayed press or release to the Geode log, to help tune or report problems.",
+			"description": "Write each press or release to the Geode log: when it was sent, why, and how long the look-ahead took. With Fast Look-ahead on, it also double-checks the fast results and warns if one is wrong.",
 			"default": false
 		}
 	}
