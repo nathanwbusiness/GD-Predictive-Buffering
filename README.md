@@ -29,6 +29,7 @@ geode build
 | `EnhancedGameObject::activatedByPlayer` / `hasBeenActivatedByPlayer` | during lookahead | Orbs/pads used by the hidden player stay unused for the real one |
 | `EnhancedGameObject::powerOnObject` / `powerOffObject`, `RingObject::powerOnObject` / `spawnCircle`, `PlayerObject::spawnCircle` | during lookahead | The hidden player's touches don't light up orbs or spawn orb circles |
 | `PlayLayer::destroyPlayer` | on death | The hidden player's death is recorded instead of killing you |
+| `LevelEditorLayer::playerTookDamage` / `onStopPlaytest` | editor playtests | The hidden player's hazard hit counts as its death; stopping the playtest clears state |
 | `PlayerObject::update` | each tick | Records the physics step size for the hidden player |
 
 The rule: when the button changes, every tick in the buffer window is simulated with the change sent on that tick (and kept) to measure the room it leaves. The change is sent on the earliest tick where no later tick gives more than `(ticks waited + Reaction Time)` extra room and a follow-up search (another input at least Reaction Time later, or a press on any orb-contact tick) survives the whole survival check. If no tick qualifies, the longest-surviving tick is used.
