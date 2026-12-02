@@ -6,24 +6,44 @@
 	},
 	"id": "nathan.predictive-input-buffer",
 	"name": "Predictive Input Buffering",
-	"version": "v1.0.0",
+	"version": "v1.3.0",
 	"developer": "Nathan",
-	"description": "Remembers jump presses made a few frames too early and fires them the moment they would work.",
-	"tags": ["gameplay", "utility"],
+	"description": "Blocks the frames of your jump hold that would kill you, so you can't jump too early or hold too long. It never presses for you.",
+	"tags": [
+		"gameplay",
+		"utility"
+	],
 	"settings": {
 		"enabled": {
 			"type": "bool",
 			"name": "Enabled",
-			"description": "Turn input buffering on or off. You can also use the toggle hotkey during a level.",
+			"description": "Turn the mod on or off. You can also use the toggle hotkey during a level.",
 			"default": true
 		},
-		"buffer-frames": {
+		"toggle-key": {
+			"type": "keybind",
+			"name": "Toggle Hotkey",
+			"description": "Press during a level to turn buffering on or off.",
+			"default": "F8",
+			"category": "gameplay"
+		},
+		"toggle-notification": {
+			"type": "bool",
+			"name": "Show Toggle Overlay",
+			"description": "Briefly show the status, lookahead frames and their length in milliseconds in the top-left corner when the hotkey is pressed.",
+			"default": true
+		},
+		"title-lookahead": {
+			"type": "title",
+			"name": "Lookahead"
+		},
+		"lookahead-frames": {
 			"type": "int",
-			"name": "Buffer Window",
-			"description": "How long an early press is remembered. If you press jump while the player can't act (in the air, before an orb), the press is replayed as soon as it can act, as long as that happens within this many frames.",
-			"default": 6,
-			"min": 2,
-			"max": 32,
+			"name": "Lookahead Frames",
+			"description": "How far ahead the mod checks, every tick you hold jump, whether 'hold this tick, then let go' would kill you. It needs to cover a full jump to catch spikes you'd land on (about 100 physics ticks for a cube). 1 physics tick is about 4.17 ms, so 240 ticks is 1 second. Higher values cost more CPU while you hold.",
+			"default": 120,
+			"min": 1,
+			"max": 480,
 			"control": {
 				"slider": true,
 				"slider-step": 1,
@@ -37,32 +57,73 @@
 			"name": "Window Unit",
 			"description": "<cg>Physics ticks</c>: GD's fixed 240-per-second simulation steps, so the same number means the same time on every PC.\n<cy>Rendered frames</c>: frames drawn on screen, so the time depends on your FPS.",
 			"default": "Physics ticks",
-			"one-of": ["Physics ticks", "Rendered frames"]
+			"one-of": [
+				"Physics ticks",
+				"Rendered frames"
+			]
 		},
-		"buffer-ground": {
+		"title-modes": {
+			"type": "title",
+			"name": "Game Modes",
+			"description": "Turn the mod on or off for each game mode."
+		},
+		"mode-cube": {
 			"type": "bool",
-			"name": "Buffer Ground Jumps",
-			"description": "Buffer presses made just before landing (cube, robot, ball, spider).",
+			"name": "Cube",
+			"description": "Use the mod while in cube mode.",
 			"default": true
 		},
-		"buffer-orbs": {
+		"mode-ship": {
 			"type": "bool",
-			"name": "Buffer Orb Presses",
-			"description": "Buffer presses made just before reaching an orb.",
+			"name": "Ship",
+			"description": "Use the mod while in ship mode.",
 			"default": true
 		},
-		"toggle-key": {
-			"type": "keybind",
-			"name": "Toggle Hotkey",
-			"description": "Press during a level to turn buffering on or off.",
-			"default": "F8",
-			"category": "gameplay"
-		},
-		"toggle-notification": {
+		"mode-ball": {
 			"type": "bool",
-			"name": "Show Toggle Notification",
-			"description": "Show a short on-screen message when the hotkey changes the setting.",
+			"name": "Ball",
+			"description": "Use the mod while in ball mode.",
 			"default": true
+		},
+		"mode-ufo": {
+			"type": "bool",
+			"name": "UFO",
+			"description": "Use the mod while in UFO mode.",
+			"default": true
+		},
+		"mode-wave": {
+			"type": "bool",
+			"name": "Wave",
+			"description": "Use the mod while in wave mode.",
+			"default": true
+		},
+		"mode-robot": {
+			"type": "bool",
+			"name": "Robot",
+			"description": "Use the mod while in robot mode.",
+			"default": true
+		},
+		"mode-spider": {
+			"type": "bool",
+			"name": "Spider",
+			"description": "Use the mod while in spider mode.",
+			"default": true
+		},
+		"mode-swing": {
+			"type": "bool",
+			"name": "Swing",
+			"description": "Use the mod while in swing mode.",
+			"default": true
+		},
+		"title-advanced": {
+			"type": "title",
+			"name": "Advanced"
+		},
+		"debug-log": {
+			"type": "bool",
+			"name": "Debug Log",
+			"description": "Write each allow/block decision to the Geode log, to help tune or report problems.",
+			"default": false
 		}
 	}
 }
