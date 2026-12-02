@@ -47,6 +47,7 @@
 #include <Geode/modify/RingObject.hpp>
 
 #include <cmath>
+#include <map>
 
 using look::Res;
 using sim::kSurvived;
@@ -111,15 +112,34 @@ namespace {
 
     // Debug log self-check: the hidden player's path for "you change
     // nothing", compared tick by tick with what really happens to you.
+    // Three guesses at how the game applies your input, checked side by side:
+    // 0 = as the look-ahead does it now, 1 = the change lands one tick later,
+    // 2 = starting held without pressing the button again.
+    constexpr int kVariants = 3;
     struct Prediction {
         GJBaseGameLayer* layer = nullptr;
         int serial = -1;
         int start = 0;
-        std::vector<CCPoint> pos;
+        std::vector<CCPoint> pos[kVariants];
+        int firstOff[kVariants] = {};
         int death = INT_MAX;
         std::string killer;
+        bool reported = false;
         bool done = false;
     };
+    // Tallies for the debug log.
+    struct Stats {
+        int predictions = 0;
+        int matched[kVariants] = {};      // stayed within 1 unit for 10+ ticks
+        int offAt1[kVariants] = {};       // off by the first tick
+        std::map<std::string, int> steps; // player updates per processCommands, and dt
+        int interp = 0, interpChecks = 0; // node position != physics position
+        int lastLog = 0;
+    };
+    Stats g_stats;
+    int g_updatesSinceCmd = 0;
+    float g_lastDt = 0.f;
+    int g_resetTick = -1000;
     Prediction g_pred;
     long long g_frameUsedUs = 0; // re-check look-ahead spent this frame
     std::string g_lastWhy;       // debug: the last decision
@@ -229,7 +249,10 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     }
 
     bool applies(PlayerObject* p) {
-        return enabled() && p && !p->m_isDead && !p->m_isPlatformer && !sharedDual();
+        // Right after a (re)spawn the game ignores what you're touching for a
+        // moment; the look-ahead would think you die on the spot.
+        return enabled() && p && !p->m_isDead && !p->m_isPlatformer && !sharedDual() &&
+            g_tick - g_resetTick >= 10;
     }
 
     void setGame(bool down, int idx) {
@@ -520,6 +543,10 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         syncLayer();
         ++g_tick;
+        if (debugGraph()) {
+            g_stats.steps[fmt::format("{} x dt {:.4f}{}", g_updatesSinceCmd, g_lastDt, isHalfTick ? " half" : "")]++;
+            g_updatesSinceCmd = 0;
+        }
         for (int idx = 0; idx < 2; ++idx) {
             auto& b = g_buf[idx];
             auto* p = playerFor(idx);
@@ -541,7 +568,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             if (b.realHeld != b.gdHeld) { decide(idx, p, b.realHeld); continue; }
             if (b.gdHeld && b.realHeld && releaseMatters(p)) rescueCheck(idx, p);
         }
-        if (debugGraph() && applies(m_player1)) predictionCheck(m_player1);
+        if (debugGraph() && applies(m_player1)) { predictionCheck(m_player1); logStats(); }
         if (isLastTick) {
             drawDebugGraph();
             g_frameUsedUs = 0; // a new frame starts
@@ -552,36 +579,83 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     // ---- debug log self-check ------------------------------------------------------
     void predictionCheck(PlayerObject* p) {
         auto& pr = g_pred;
+        auto& st = g_stats;
+        constexpr int kTrack = 10;
         if (pr.layer == this && pr.serial == g_inputSerial) {
             if (pr.done) return;
             int rel = g_tick - pr.start;
-            if (rel < static_cast<int>(pr.pos.size())) {
-                CCPoint real = p->getPosition();
-                if (ccpDistance(pr.pos[rel], real) > 2.f) {
-                    log::warn("PIB check: the hidden player's path left yours {} ticks after your last input "
-                        "(you at {:.1f},{:.1f}, it at {:.1f},{:.1f})", rel, real.x, real.y, pr.pos[rel].x, pr.pos[rel].y);
-                    pr.done = true;
-                }
-            } else if (pr.death != INT_MAX && rel > pr.death) {
+            CCPoint real = p->getPosition();
+            bool any = false;
+            for (int v = 0; v < kVariants; ++v) {
+                if (pr.firstOff[v] >= 0) continue;
+                if (rel >= static_cast<int>(pr.pos[v].size())) { pr.firstOff[v] = 1000; continue; }
+                if (ccpDistance(pr.pos[v][rel], real) > 1.f) pr.firstOff[v] = rel;
+                else any = true;
+            }
+            if (!pr.reported && pr.firstOff[0] >= 0 && pr.firstOff[0] < 1000) {
+                log::warn("PIB check: the hidden player's path left yours {} ticks after your last input "
+                    "(you at {:.2f},{:.2f}, it at {:.2f},{:.2f})", pr.firstOff[0], real.x, real.y,
+                    pr.pos[0][pr.firstOff[0]].x, pr.pos[0][pr.firstOff[0]].y);
+                pr.reported = true;
+            }
+            if (pr.death != INT_MAX && rel == pr.death + 1 && pr.firstOff[0] < 0) {
                 log::warn("PIB check: the hidden player crashed {} ticks after your last input{}, but you're still alive",
                     pr.death, pr.killer);
-                pr.done = true;
-            } else {
+            }
+            if (rel >= kTrack || !any) {
+                ++st.predictions;
+                for (int v = 0; v < kVariants; ++v) {
+                    if (pr.firstOff[v] < 0 || pr.firstOff[v] >= kTrack) ++st.matched[v];
+                    if (pr.firstOff[v] == 1) ++st.offAt1[v];
+                }
                 pr.done = true;
             }
             return;
         }
-        sim::startClock(2000, 3000);
-        look::Engine e(this, p, g_buf[0].gdHeld, 0, horizonFor(p));
-        if (!e.ok) return;
-        look::Trace tr = e.trace(0, g_buf[0].gdHeld, e.horizon);
+        if (g_tick - g_resetTick < 10) return;
+        bool held = g_buf[0].gdHeld;
+        int h = std::min(horizonFor(p), 60);
+        pr = Prediction{};
         pr.layer = this;
         pr.serial = g_inputSerial;
         pr.start = g_tick;
-        pr.pos = std::move(tr.pos);
-        pr.death = tr.death;
-        pr.killer = deathInfo();
-        pr.done = false;
+        for (int v = 0; v < kVariants; ++v) pr.firstOff[v] = -1;
+        sim::startClock(3000, 4000);
+        {
+            look::Engine e(this, p, held, 0, h);
+            if (e.ok) {
+                look::Trace tr = e.trace(0, held, h);
+                pr.pos[0] = std::move(tr.pos);
+                pr.death = tr.death;
+                pr.killer = deathInfo();
+            }
+        }
+        {
+            look::Engine e(this, p, !held, 1, h);
+            if (e.ok && e.has(1)) pr.pos[1] = e.trace(1, held, h).pos;
+        }
+        {
+            look::Engine e(this, p, held, 0, h, true);
+            if (e.ok) pr.pos[2] = e.trace(0, held, h).pos;
+        }
+        CCPoint np = p->getPosition();
+        ++st.interpChecks;
+        if (ccpDistance(np, p->m_position) > 0.01f) ++st.interp;
+    }
+
+    void logStats() {
+        auto& st = g_stats;
+        if (g_tick - st.lastLog < 2400) return; // every 10 s of play
+        st.lastLog = g_tick;
+        std::string steps;
+        for (auto const& [k, n] : st.steps) steps += fmt::format(" [{}: {}]", k, n);
+        log::info("PIB stats: {} predictions; matched 10 ticks: as-is {}, one tick late {}, no re-press {}; "
+            "off on the first tick: {}, {}, {}; node position differs from physics position {}/{}; "
+            "player updates per tick:{}",
+            st.predictions, st.matched[0], st.matched[1], st.matched[2],
+            st.offAt1[0], st.offAt1[1], st.offAt1[2], st.interp, st.interpChecks, steps);
+        st = Stats{};
+        st.lastLog = g_tick;
     }
 
     // ---- debug graph -------------------------------------------------------------
@@ -720,6 +794,8 @@ class $modify(PIBPlayer, PlayerObject) {
         // Learn the step size the game really uses, for the hidden player.
         if (!sim::running && this != sim::player && dt > 0.f && m_gameLayer && this == m_gameLayer->m_player1) {
             sim::stepDt = dt;
+            ++g_updatesSinceCmd;
+            g_lastDt = dt;
         }
         PlayerObject::update(dt);
     }
@@ -779,6 +855,7 @@ class $modify(PIBPlayLayer, PlayLayer) {
     void resetLevel() {
         clearState();
         PlayLayer::resetLevel();
+        g_resetTick = g_tick;
     }
 
     void onQuit() {
