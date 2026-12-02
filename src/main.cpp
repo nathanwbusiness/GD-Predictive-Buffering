@@ -38,6 +38,9 @@
 #include <algorithm>
 #include <chrono>
 #include <climits>
+#include <cstring>
+#include <optional>
+#include <unordered_map>
 #include <cmath>
 
 using namespace geode::prelude;
@@ -80,6 +83,7 @@ namespace {
     int  spamMs()          { return static_cast<int>(setting<int64_t>("spam-interval")); }
     bool shipNearDeath()   { return setting<std::string>("ship-timing") == "Only near death"; }
     int  thinkMs()         { return static_cast<int>(setting<int64_t>("think-time")); }
+    bool fastLookahead()   { return setting<bool>("fast-lookahead"); }
 
     // Remember when you pressed or let go.
     void noteChange(PlayerBuffer& b) {
@@ -343,6 +347,13 @@ namespace {
     // How many ticks before a death a follow-up press/release is tried.
     constexpr int kRepairOffsets[] = {1, 3, 6, 10, 16, 24, 36, 54};
 
+    // Look-ahead cost of the current decision, for the debug log.
+    std::string fmtCost() {
+        double us = std::chrono::duration<double, std::micro>(sim::elapsed()).count();
+        return fmt::format("{} steps in {:.2f} ms, {:.1f} us/step", sim::stepsUsed, us / 1000.0,
+            sim::stepsUsed ? us / sim::stepsUsed : 0.0);
+    }
+
     std::string fmtSurv(int s) { return s == kSurvived ? std::string("savable") : "dies at " + std::to_string(s); }
 
     struct Ctx {
@@ -471,6 +482,392 @@ namespace {
         return salvageFrom(ctx, std::move(sched), s, ctx.orbs, ctx.firstRing, d, reaction, orbsOnly);
     }
 
+    // ---- fast look-ahead ---------------------------------------------------
+    //
+    // The same questions as salvage(), answered with far fewer simulated
+    // ticks:
+    //
+    // - Snapshots: the hidden player is saved on every tick (with GD's own
+    //   practice-checkpoint save/load), so a candidate or follow-up input
+    //   starts from its tick instead of replaying everything before it.
+    // - Merging: two paths in the same state on the same tick have the same
+    //   future, so once a state's result is known it is reused. A cube press
+    //   anywhere in mid-air, or two jumps landing on the same block, collapse
+    //   into one path this way.
+    // - Searching: follow-ups that don't help (die no later) are dropped, the
+    //   rest are tried best first, with backtracking while time is left, and
+    //   the search stops as soon as one way to survive is found.
+    //
+    // Used for one player (not one button moving two players in dual mode,
+    // which keeps the older salvage()), and only while "Fast Look-ahead" is on.
+    namespace fast {
+        struct Snap {
+            PlayerCheckpoint* cp = nullptr;
+            bool held = false;
+            size_t used = 0, rings = 0;
+            std::vector<CCObject*> touching;
+        };
+
+        enum class St { Alive, Died, Unknown, Timeout };
+
+        bool heldNow = false;
+        std::vector<std::vector<Snap>> levels; // snapshot buffers, one per search depth
+
+        Snap& snapAt(int level, int i) {
+            if (static_cast<int>(levels.size()) <= level) levels.resize(level + 1);
+            auto& v = levels[level];
+            if (static_cast<int>(v.size()) <= i) v.resize(i + 1);
+            return v[i];
+        }
+
+        void releaseSnaps() {
+            for (auto& v : levels) for (auto& s : v) if (s.cp) s.cp->release();
+            levels.clear();
+        }
+
+        void save(Snap& s) {
+            if (!s.cp) {
+                s.cp = new PlayerCheckpoint(); // starts with one reference, ours
+                if (!s.cp->init()) { s.cp->release(); s.cp = nullptr; return; }
+            }
+            sim::player->saveToCheckpoint(s.cp);
+            s.held = heldNow;
+            s.used = sim::used.size();
+            s.rings = sim::ringUses.size();
+            s.touching.clear();
+            if (auto* arr = sim::player->m_touchingRings)
+                for (unsigned i = 0; i < arr->count(); ++i) s.touching.push_back(arr->objectAtIndex(i));
+        }
+
+        void load(Snap const& s) {
+            auto* p = sim::player;
+            p->loadFromCheckpoint(s.cp);
+            p->m_isDead = false;
+            p->m_holdingButtons[static_cast<int>(PlayerButton::Jump)] = s.held;
+            heldNow = s.held;
+            sim::used.resize(s.used);
+            sim::ringUses.resize(s.rings);
+            if (auto* arr = p->m_touchingRings) {
+                arr->removeAllObjects();
+                for (auto* o : s.touching) arr->addObject(o);
+            }
+            sim::died = false;
+            sim::unknown = false;
+        }
+
+        void setButton(bool want) {
+            if (want == heldNow) return;
+            if (want) sim::player->pushButton(PlayerButton::Jump);
+            else sim::player->releaseButton(PlayerButton::Jump);
+            heldNow = want;
+        }
+
+        St step(bool want, int t) {
+            sim::curTick = t;
+            setButton(want);
+            sim::player->update(sim::stepDt);
+            sim::owner->checkCollisions(sim::player, sim::stepDt, false);
+            ++sim::stepsUsed;
+            if ((sim::stepsUsed & 7) == 0 && sim::Clock::now() > sim::hardDeadline) {
+                sim::timedOut = true;
+                sim::cutAt = t;
+                return St::Timeout;
+            }
+            if (sim::died) return St::Died;
+            if (sim::unknown) return St::Unknown;
+            return St::Alive;
+        }
+
+        bool touchingOrb() {
+            return sim::player->m_touchingRings && sim::player->m_touchingRings->count() > 0;
+        }
+
+        template <class T> uint64_t bitsOf(T v) {
+            uint64_t out = 0;
+            std::memcpy(&out, &v, sizeof(T) < sizeof(out) ? sizeof(T) : sizeof(out));
+            return out;
+        }
+
+        // Everything that decides the hidden player's future on tick t.
+        uint64_t stateKey(int t) {
+            auto* p = sim::player;
+            uint64_t h = 0xcbf29ce484222325ull;
+            auto mix = [&](uint64_t v) { h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2); };
+            mix(static_cast<uint64_t>(t));
+            mix(bitsOf(p->m_position.x));
+            mix(bitsOf(p->m_position.y));
+            mix(bitsOf(p->m_yVelocity));
+            mix(bitsOf(p->m_vehicleSize));
+            mix(bitsOf(p->m_playerSpeed));
+            uint64_t f = 0;
+            int i = 0;
+            for (bool b : {heldNow, p->m_isOnGround, p->m_isUpsideDown, p->m_isShip, p->m_isBird, p->m_isBall,
+                           p->m_isDart, p->m_isRobot, p->m_isSpider, p->m_isSwing, p->m_isDashing,
+                           p->m_jumpBuffered, p->m_touchingGround, p->m_isOnSlope, p->m_ringJumpedSincePress,
+                           p->m_statePreJump})
+                f |= static_cast<uint64_t>(b) << i++;
+            f |= static_cast<uint64_t>(p->m_stateJumpBuffered) << 20;
+            mix(f);
+            mix(p->m_touchingRings ? p->m_touchingRings->count() : 0);
+            mix(p->m_usedRings.size());
+            for (auto* o : sim::used) mix(reinterpret_cast<uintptr_t>(o));
+            return h;
+        }
+
+        struct Known { int best; int death; int depth; };
+
+        // One decision's search. Holds the hidden player from begin() to the
+        // end of its life, with snapshots of the path with no change at all.
+        struct Search {
+            bool ok = false;
+            int baseEnd = -1;            // last tick with a base snapshot
+            int baseDeath = kSurvived;   // the base path (no change) dies here
+            int end = 0;                 // ticks past this count as surviving
+            int reaction = 1;
+            bool orbsOnly = false;
+            int rootFirstRing = INT_MAX; // first orb use after the change, no follow-ups
+            int rootReach = 0;           // latest death of the plain runs (see NowCheck)
+            int foundDepth = 0;
+            bool cut = false;            // a result was cut short by the time limit
+            std::vector<std::pair<int, int>> path, found; // follow-ups: tick, 0 release / 1 press / 2 re-press
+            std::unordered_map<uint64_t, int> runEnd;    // state -> tick its no-change run dies
+            std::unordered_map<uint64_t, Known> memo;    // state -> best result of a full search
+
+            Search(GJBaseGameLayer* gl, PlayerObject* p, bool startHeld, int window) {
+                if (!p || !sim::ensure(gl)) return;
+                sim::copyState(p);
+                sim::running = true;
+                sim::died = false;
+                sim::unknown = false;
+                sim::source = p;
+                sim::used.clear();
+                sim::orbTicks.clear();
+                sim::ringUses.clear();
+                heldNow = false;
+                if (startHeld) setButton(true);
+                if (auto* arr = sim::player->m_touchingRings) {
+                    arr->removeAllObjects();
+                    if (p->m_touchingRings) arr->addObjectsFromArray(p->m_touchingRings);
+                }
+                ok = true;
+                for (int u = 0; u <= window; ++u) {
+                    save(snapAt(0, u));
+                    baseEnd = u;
+                    St st = step(startHeld, u);
+                    if (st == St::Died) { baseDeath = u; break; }
+                    if (st != St::Alive) break;
+                }
+            }
+            ~Search() {
+                if (!ok) return;
+                setButton(false);
+                sim::used.clear();
+                sim::source = nullptr;
+                sim::running = false;
+            }
+
+            uint64_t memoKey(uint64_t k, int last, int u) {
+                int cooldown = std::max(0, last + reaction - u);
+                return k ^ (static_cast<uint64_t>(cooldown) * 0x9e3779b97f4a7c15ull) ^
+                    (orbsOnly ? 0x5bd1e995ull : 0) ^ (static_cast<uint64_t>(reaction) << 40);
+            }
+
+            // Apply a follow-up from a snapshot buffer: restores the tick and
+            // sets the button. Returns false if it can't be done.
+            bool apply(int level, int t0, int k, int act) {
+                if (act == 2) { // holding into an orb: let go a tick, then press it fresh
+                    if (k - 1 < t0) return false;
+                    load(levels[level][k - 1 - t0]);
+                    if (step(false, k - 1) != St::Alive) return false;
+                    setButton(true);
+                    return true;
+                }
+                load(levels[level][k - t0]);
+                setButton(act == 1);
+                return true;
+            }
+
+            // The no-change run from here (tick t): when it dies, without snapshots.
+            int probe(int t, int beat) {
+                std::vector<uint64_t> keys;
+                int death = kSurvived;
+                bool held = heldNow;
+                for (int u = t; u < end; ++u) {
+                    uint64_t k = stateKey(u);
+                    auto it = runEnd.find(k);
+                    if (it != runEnd.end()) { death = it->second; break; }
+                    keys.push_back(k);
+                    St st = step(held, u);
+                    if (st == St::Died) { death = u; break; }
+                    if (st == St::Timeout) { cut = true; return std::min(u, beat); } // no news
+                    if (st == St::Unknown) break;
+                }
+                for (auto k : keys) runEnd[k] = death;
+                return death;
+            }
+
+            // Full search from the current state (tick t0, last input on `last`).
+            // Returns kSurvived or the latest death reached.
+            int search(int level, int t0, int last, int depthLeft) {
+                bool held = heldNow;
+                int n = 0, s = kSurvived, tail = -1, mergeAt = INT_MAX;
+                std::vector<int> orbs;
+                std::vector<uint64_t> keys, plain;
+                size_t ring0 = sim::ringUses.size();
+                for (int u = t0; u < end; ++u) {
+                    uint64_t k = stateKey(u);
+                    uint64_t mk = memoKey(k, last, u);
+                    auto it = memo.find(mk);
+                    if (it != memo.end() && (it->second.best == kSurvived || it->second.depth >= depthLeft)) {
+                        mergeAt = u; tail = it->second.best; s = it->second.death;
+                        break;
+                    }
+                    save(snapAt(level, n++));
+                    keys.push_back(mk);
+                    plain.push_back(k);
+                    St st = step(held, u);
+                    if (st == St::Died) { s = u; break; }
+                    if (st == St::Timeout) {
+                        if (level == 1) { s = kSurvived; break; } // the input itself: don't interfere when unsure
+                        cut = true; s = u; break;
+                    }
+                    if (st == St::Unknown) break;
+                    if (touchingOrb()) orbs.push_back(u);
+                }
+                if (!cut) for (auto k : plain) runEnd[k] = s;
+                if (level == 1) {
+                    rootFirstRing = sim::ringUses.size() > ring0 ? sim::ringUses[ring0] : INT_MAX;
+                    rootReach = s;
+                }
+                if (tail == kSurvived || (tail < 0 && s == kSurvived)) {
+                    if (found.empty() && foundDepth == 0) { found = path; foundDepth = static_cast<int>(path.size()); }
+                    for (auto mk : keys) memo[mk] = {kSurvived, kSurvived, depthLeft};
+                    return kSurvived;
+                }
+                int best = std::max(s, tail);
+                std::vector<std::pair<int, int>> results; // tick, best from that follow-up
+
+                int stop = std::min(s, mergeAt); // candidates before this (snapshots exist)
+                if (depthLeft > 0 && !sim::overBudget()) {
+                    struct Cand { int k; int act; int death; };
+                    std::vector<Cand> cands;
+                    auto add = [&](int k, int act) {
+                        if (k < t0 || k >= stop) return;
+                        if (act == 2 && k - 1 <= last) return;
+                        for (auto& c : cands) if (c.k == k && c.act == act) return;
+                        cands.push_back({k, act, 0});
+                    };
+                    if (!orbsOnly) {
+                        int lo = last + reaction;
+                        static constexpr int kOffsets[] = {1, 2, 3, 5, 7, 10, 14, 19, 25, 32, 40, 50, 62, 76, 92};
+                        for (int off : kOffsets) {
+                            int k = s - off;
+                            if (k < lo) break;
+                            add(k, held ? 0 : 1);
+                        }
+                        add(lo, held ? 0 : 1); // the earliest follow-up (a tap, for the first one)
+                    }
+                    for (int k : orbCandidates(orbs, last, stop)) {
+                        bool heldThen = levels[level][k - t0].held;
+                        add(k, heldThen ? 2 : 1);
+                    }
+                    // Plain runs first, then search the ones that live longer, best first.
+                    for (auto& c : cands) {
+                        if (sim::overBudget()) { cut = true; break; }
+                        if (!apply(level, t0, c.k, c.act)) { c.death = -1; continue; }
+                        c.death = probe(c.k, s);
+                        if (level == 1) rootReach = std::max(rootReach, c.death);
+                        if (c.death == kSurvived) {
+                            path.push_back({c.k, c.act});
+                            if (found.empty()) { found = path; foundDepth = static_cast<int>(path.size()); }
+                            path.pop_back();
+                            for (auto mk : keys) memo[mk] = {kSurvived, kSurvived, depthLeft};
+                            return kSurvived;
+                        }
+                    }
+                    std::sort(cands.begin(), cands.end(), [](Cand const& a, Cand const& b) { return a.death > b.death; });
+                    for (auto& c : cands) {
+                        if (c.death <= s) break; // doesn't help
+                        if (sim::overBudget()) { cut = true; break; }
+                        if (!apply(level, t0, c.k, c.act)) continue;
+                        path.push_back({c.k, c.act});
+                        int r = search(level + 1, c.k, c.k, depthLeft - 1);
+                        path.pop_back();
+                        results.push_back({c.k, r});
+                        if (r == kSurvived) {
+                            for (auto mk : keys) memo[mk] = {kSurvived, kSurvived, depthLeft};
+                            return kSurvived;
+                        }
+                        best = std::max(best, r);
+                    }
+                }
+                if (!cut) {
+                    // A search from a later tick on this path only has the follow-ups after it.
+                    std::sort(results.begin(), results.end());
+                    int suffix = std::max(s, tail);
+                    size_t j = results.size();
+                    for (int i = static_cast<int>(keys.size()) - 1; i >= 0; --i) {
+                        int u = t0 + i;
+                        while (j > 0 && results[j - 1].first >= u) suffix = std::max(suffix, results[--j].second);
+                        memo[keys[i]] = {suffix, s, depthLeft};
+                    }
+                }
+                return best;
+            }
+
+            // Send the change (`target`) on tick d, then search follow-ups.
+            Outcome evaluate(int d, bool target, int horizon, int reactionTicks, bool onlyOrbs) {
+                Outcome out;
+                if (!ok || d > baseEnd) { out.death = std::min(baseDeath, d - 1); return out; }
+                reaction = reactionTicks;
+                orbsOnly = onlyOrbs;
+                end = d + horizon;
+                path.clear();
+                found.clear();
+                foundDepth = 0;
+                load(levels[0][d]);
+                setButton(target);
+                out.death = search(1, d, d, onlyOrbs ? kMaxOrbRepairs : kMaxRepairs);
+                out.presses = foundDepth;
+                out.firstRing = rootFirstRing;
+                return out;
+            }
+
+            // The button schedule of the last way out found (for checking it).
+            sim::Schedule foundSchedule(int d, bool startHeld, bool target, int horizon) const {
+                sim::Schedule sc(d + horizon, startHeld);
+                holdFrom(sc, d, target);
+                for (auto [k, act] : found) {
+                    if (act == 2) { if (k >= 1) sc[k - 1] = 0; holdFrom(sc, k, true); }
+                    else holdFrom(sc, k, act == 1);
+                }
+                return sc;
+            }
+        };
+    }
+
+    // Debug log only: replay the way out the fast look-ahead found for tick
+    // d from scratch (no snapshots). If the replay dies, snapshots disagree
+    // with the real game somewhere: logged so it can be reported.
+    void verifyWay(GJBaseGameLayer* gl, PlayerObject* p, bool startHeld,
+                   std::unordered_map<int, sim::Schedule> const& ways, int d) {
+        auto it = ways.find(d);
+        if (it == ways.end()) return;
+        auto soft = sim::softDeadline;
+        auto hard = sim::hardDeadline;
+        int steps = sim::stepsUsed;
+        bool wasTimedOut = sim::timedOut;
+        sim::hardDeadline = sim::Clock::now() + std::chrono::milliseconds(50);
+        int r = sim::run(gl, p, startHeld, it->second);
+        bool timedOut = sim::timedOut;
+        sim::timedOut = wasTimedOut;
+        sim::softDeadline = soft;
+        sim::hardDeadline = hard;
+        sim::stepsUsed = steps;
+        if (r != kSurvived && !timedOut)
+            log::warn("PIB: fast look-ahead mismatch: its way out after tick {} dies at tick {} when replayed. Please report this.", d, r);
+    }
+
     // Picks the delay (in ticks) for a press/release.
     //
     // For each tick in the buffer window it simulates sending the change on
@@ -505,6 +902,20 @@ namespace {
         int reaction = style == Style::AnyWay ? 1 : reactionTicks();
         sim::startClock(thinkMs());
         Ctx ctx{gl, p, other, b.gdHeld, {}};
+        // The fast look-ahead keeps the hidden player for the whole decision.
+        std::optional<fast::Search> fs;
+        if (fastLookahead() && !other) {
+            fs.emplace(gl, p, b.gdHeld, window);
+            if (!fs->ok) fs.reset();
+        }
+        std::unordered_map<int, sim::Schedule> ways; // debug: the way out found per tick, to check
+        auto measure = [&](int d, bool orbsOnly) {
+            if (!fs) return salvage(ctx, d, target, horizon, reaction, orbsOnly);
+            Outcome o = fs->evaluate(d, target, horizon, reaction, orbsOnly);
+            if (debugLog() && o.death == kSurvived && !ways.count(d))
+                ways[d] = fs->foundSchedule(d, b.gdHeld, target, horizon);
+            return o;
+        };
 
         // Outcome per candidate tick (orb presses only as follow-ups), measured as needed.
         std::vector<Outcome> res;
@@ -513,7 +924,7 @@ namespace {
             while (d <= limit && static_cast<int>(res.size()) <= d) {
                 int e = static_cast<int>(res.size());
                 if (e > 0 && sim::overBudget()) { limit = e - 1; break; }
-                Outcome o = salvage(ctx, e, target, horizon, reaction, true);
+                Outcome o = measure(e, true);
                 if (o.death != kSurvived && o.death < e) { limit = e - 1; break; } // dies before it would be sent
                 res.push_back(o);
             }
@@ -526,7 +937,7 @@ namespace {
             if (res[d].death == kSurvived) return 1;
             if (static_cast<int>(sav.size()) <= d) sav.resize(d + 1, -1);
             if (sav[d] < 0 && !sim::overBudget())
-                sav[d] = salvage(ctx, d, target, horizon, reaction, false).death == kSurvived;
+                sav[d] = measure(d, false).death == kSurvived;
             return sav[d];
         };
         auto savable = [&](int d) { return check(d) == 1; };
@@ -554,6 +965,8 @@ namespace {
                 better = room(e) - room(d) > (e - d) + reaction;
             if (!better && savable(d)) bestD = d;
         }
+        bool usedFast = fs.has_value();
+        fs.reset(); // done with the hidden player
         bool clear = bestD >= 0;
         if (!clear) {
             bestD = 0;
@@ -564,21 +977,27 @@ namespace {
         if (sim::timedOut) {
             // A single run hit the time limit: the results can't be trusted, so
             // don't interfere and send the input now.
-            if (debugLog()) log::info("PIB: {} sent now (look-ahead hit the time limit after {} steps)",
-                target ? "press" : "release", sim::stepsUsed);
+            if (debugLog()) log::info("PIB: {} sent now (look-ahead hit the time limit; {})",
+                target ? "press" : "release", fmtCost());
             return 0;
         }
-
-        if (debugLog() && (bestD > 0 || !clear)) {
-            log::info("PIB: {} sent {} tick(s) late ({}{}{}; now: {}, room {}; sent: {}, room {}, {} follow-up press(es); {} steps)",
-                target ? "press" : "release", bestD,
-                clear ? "clear" : "no clear tick, best outcome", orb ? ", orb timing" : "",
-                style == Style::AnyWay ? ", any way to survive" : style == Style::NearDeath ? ", near death only" : "",
-                fmtSurv(res[0].death), room(0), fmtSurv(res[bestD].death), room(bestD),
-                res[bestD].presses, sim::stepsUsed);
+        if (debugLog()) {
+            std::string cost = fmtCost();
+            if (usedFast) verifyWay(gl, p, b.gdHeld, ways, bestD);
+            if (bestD > 0 || !clear) {
+                log::info("PIB: {} sent {} tick(s) late ({}{}{}; now: {}, room {}; sent: {}, room {}, {} follow-up press(es); {}{})",
+                    target ? "press" : "release", bestD,
+                    clear ? "clear" : "no clear tick, best outcome", orb ? ", orb timing" : "",
+                    style == Style::AnyWay ? ", any way to survive" : style == Style::NearDeath ? ", near death only" : "",
+                    fmtSurv(res[0].death), room(0), fmtSurv(res[bestD].death), room(bestD),
+                    res[bestD].presses, usedFast ? "fast, " : "", cost);
+            } else {
+                log::info("PIB: {} sent now ({}{})", target ? "press" : "release", usedFast ? "fast, " : "", cost);
+            }
         }
         return bestD;
     }
+
 
     // Cube-like modes: is there any way to survive if the change is sent on
     // the next tick? Follow-up inputs may come on any later tick. `end` is
@@ -593,6 +1012,25 @@ namespace {
         sim::startClock(softUs, softUs + thinkMs() * 1000);
         Ctx ctx{gl, p, other, startHeld, {}};
         NowCheck r;
+
+        if (fastLookahead() && !other) {
+            std::unordered_map<int, sim::Schedule> ways;
+            bool done = false;
+            {
+                fast::Search fs(gl, p, startHeld, 0);
+                if (fs.ok) {
+                    Outcome o = fs.evaluate(0, target, horizon, 1, false);
+                    r.ok = o.death == kSurvived;
+                    r.end = r.ok ? kSurvived : fs.rootReach;
+                    if (r.ok && debugLog()) ways[0] = fs.foundSchedule(0, startHeld, target, horizon);
+                    done = true;
+                }
+            }
+            if (done) {
+                if (debugLog()) verifyWay(gl, p, startHeld, ways, 0);
+                return r;
+            }
+        }
 
         struct Start { sim::Schedule sc; int s; std::vector<int> orbs; int ring; };
         std::vector<Start> starts;
@@ -684,6 +1122,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     void syncLayer() {
         if (g_layer != this) {
             for (auto& b : g_buf) b = PlayerBuffer{};
+            fast::releaseSnaps();
             sim::destroy();
             g_layer = this;
         }
@@ -921,6 +1360,7 @@ class $modify(PIBPlayLayer, PlayLayer) {
 
     void onQuit() {
         for (auto& b : g_buf) b = PlayerBuffer{};
+        fast::releaseSnaps();
         sim::destroy();
         g_layer = nullptr;
         PlayLayer::onQuit();
@@ -941,6 +1381,7 @@ class $modify(PIBEditorLayer, LevelEditorLayer) {
 
     void onStopPlaytest() {
         for (auto& b : g_buf) b = PlayerBuffer{};
+        fast::releaseSnaps();
         sim::destroy();
         g_layer = nullptr;
         LevelEditorLayer::onStopPlaytest();
