@@ -358,7 +358,9 @@ namespace look {
         std::unordered_map<uint64_t, RunEnd> runEnd; // state -> how its no-change run ends
         std::unordered_map<uint64_t, Known> memo; // state -> best result of a full search
 
-        Engine(GJBaseGameLayer* gl, PlayerObject* p, bool held, int window, int h = kHorizon)
+        // rawHeld (diagnostics): set the hidden player's button state directly
+        // instead of pressing it, so starting held can't trigger a jump.
+        Engine(GJBaseGameLayer* gl, PlayerObject* p, bool held, int window, int h = kHorizon, bool rawHeld = false)
             : startHeld(held), horizon(h) {
             if (!p || !sim::ensure(gl)) return;
             sim::copyState(p);
@@ -369,7 +371,12 @@ namespace look {
             sim::used.clear();
             sim::ringUses.clear();
             heldNow = false;
-            if (held) setButton(true);
+            if (held && rawHeld) {
+                sim::player->m_holdingButtons[static_cast<int>(PlayerButton::Jump)] = true;
+                heldNow = true;
+            } else if (held) {
+                setButton(true);
+            }
             if (auto* arr = sim::player->m_touchingRings) {
                 arr->removeAllObjects();
                 if (p->m_touchingRings) arr->addObjectsFromArray(p->m_touchingRings);

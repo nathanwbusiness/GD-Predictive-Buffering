@@ -1,3 +1,7 @@
+# v2.1.1
+- Diagnostics for the wave problems found in the Dénouement replay. The log showed that the hidden player's path left the real one within 1 to 3 ticks after nearly every input (by about 2 units), so its predictions were off from the start. With Debug Graph on, the log now compares three versions of the hidden player against your real path: the current one, one where your input lands a tick later, and one that doesn't press the button again when starting held. It also counts how many times the game moves your player per tick and with what step size. A summary is written every 10 seconds of play.
+- Right after a spawn or respawn, the mod stays out of the way for 10 ticks. The hidden player kept dying on spikes that overlap the spawn point, which the game ignores.
+
 # v2.1.0
 - Wave: the look-ahead judged nearly every input fatal. The likely cause: it asked for survival over far too long a stretch (the whole buffer window plus 150 ticks), with a limited number of follow-up clicks, which dense wave sections can't meet. Each input is now checked over a stretch that fits the mode (wave 0.3 s, ship 0.4 s, others 0.5 s) from the tick the input lands on.
 - Letting go for you is much stricter: only when holding on crashes, letting go yourself next tick or later can't save you, and letting go now survives the whole look-ahead on its own. Before, it could drop you into floor spikes.
