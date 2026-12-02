@@ -6,7 +6,7 @@
 	},
 	"id": "nathan.predictive-input-buffer",
 	"name": "Predictive Input Buffering",
-	"version": "v2.1.3",
+	"version": "v2.1.4",
 	"developer": "Nathan",
 	"description": "You stay in control: the mod only steps in when an input would get you killed or was clearly early.",
 	"tags": [

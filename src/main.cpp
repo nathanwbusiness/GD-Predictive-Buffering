@@ -716,8 +716,9 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             }
         }
         {
-            look::Engine e(this, p, !held, 1, h);
-            if (e.ok && e.has(1)) pr.pos[1] = e.trace(1, held, h).pos;
+            // the same path stepped straight through, without loading a snapshot
+            look::Engine e(this, p, held, h - 1, h);
+            if (e.ok) pr.pos[1] = e.basePos;
         }
         {
             look::Engine e(this, p, held, 0, h, true);
@@ -734,7 +735,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         st.lastLog = g_tick;
         std::string steps;
         for (auto const& [k, n] : st.steps) steps += fmt::format(" [{}: {}]", k, n);
-        log::info("PIB stats: {} predictions; matched 10 ticks: as-is {}, one tick late {}, no re-press {}; "
+        log::info("PIB stats: {} predictions; matched 10 ticks: as-is {}, without reloading {}, no re-press {}; "
             "off on the first tick: {}, {}, {}; node position differs from physics position {}/{}; "
             "player updates per tick:{}",
             st.predictions, st.matched[0], st.matched[1], st.matched[2],
@@ -878,7 +879,11 @@ class $modify(PIBPlayer, PlayerObject) {
     void update(float dt) {
         // Learn the step size the game really uses, for the hidden player.
         if (!sim::running && this != sim::player && dt > 0.f && m_gameLayer && this == m_gameLayer->m_player1) {
-            sim::stepDt = dt;
+            // A click with Click Between Steps on gets a short update of its
+            // own; the hidden player keeps the normal step size.
+            static float lastDt = 0.f;
+            if (dt == lastDt) sim::stepDt = dt;
+            lastDt = dt;
             ++g_updatesSinceCmd;
             g_lastDt = dt;
             if (g_in.active) {

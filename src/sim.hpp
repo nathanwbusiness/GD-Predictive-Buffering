@@ -205,6 +205,12 @@ namespace look {
     struct Snap {
         PlayerCheckpoint* cp = nullptr;
         bool held = false;
+        // Press state a checkpoint doesn't keep (load() presses the button
+        // again to restore holding, then puts these back).
+        bool jumpBuffered = false, wasJumpBuffered = false, preJump = false;
+        bool ringJumpedSincePress = false, brokeBlockSincePress = false, stateRingJump = false;
+        unsigned char stateJumpBuffered = 0;
+        std::unordered_set<int> usedRings;
         size_t used = 0, rings = 0;
         std::vector<CCObject*> touching;
     };
@@ -231,8 +237,17 @@ namespace look {
             s.cp = new PlayerCheckpoint(); // starts with one reference, ours
             if (!s.cp->init()) { s.cp->release(); s.cp = nullptr; return; }
         }
-        sim::player->saveToCheckpoint(s.cp);
+        auto* p = sim::player;
+        p->saveToCheckpoint(s.cp);
         s.held = heldNow;
+        s.jumpBuffered = p->m_jumpBuffered;
+        s.wasJumpBuffered = p->m_wasJumpBuffered;
+        s.preJump = p->m_statePreJump;
+        s.ringJumpedSincePress = p->m_ringJumpedSincePress;
+        s.brokeBlockSincePress = p->m_brokeBlockSincePress;
+        s.stateRingJump = p->m_stateRingJump;
+        s.stateJumpBuffered = p->m_stateJumpBuffered;
+        s.usedRings = p->m_usedRings;
         s.used = sim::used.size();
         s.rings = sim::ringUses.size();
         s.touching.clear();
@@ -244,12 +259,25 @@ namespace look {
         auto* p = sim::player;
         p->loadFromCheckpoint(s.cp);
         p->m_isDead = false;
+        // A checkpoint doesn't keep that the button is held (the wave went
+        // down after every load), so press it again, with no orbs in reach,
+        // and put back the press state it changes.
+        if (auto* arr = p->m_touchingRings) arr->removeAllObjects();
+        p->m_holdingButtons[static_cast<int>(PlayerButton::Jump)] = false;
+        if (s.held) p->pushButton(PlayerButton::Jump);
         p->m_holdingButtons[static_cast<int>(PlayerButton::Jump)] = s.held;
         heldNow = s.held;
+        p->m_jumpBuffered = s.jumpBuffered;
+        p->m_wasJumpBuffered = s.wasJumpBuffered;
+        p->m_statePreJump = s.preJump;
+        p->m_ringJumpedSincePress = s.ringJumpedSincePress;
+        p->m_brokeBlockSincePress = s.brokeBlockSincePress;
+        p->m_stateRingJump = s.stateRingJump;
+        p->m_stateJumpBuffered = s.stateJumpBuffered;
+        p->m_usedRings = s.usedRings;
         sim::used.resize(s.used);
         sim::ringUses.resize(s.rings);
         if (auto* arr = p->m_touchingRings) {
-            arr->removeAllObjects();
             for (auto* o : s.touching) arr->addObject(o);
         }
         sim::died = false;
