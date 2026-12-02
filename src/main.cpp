@@ -752,7 +752,8 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     // ---- debug graph -------------------------------------------------------------
     // One dot per tick in the buffer window, along your upcoming path: green
     // where your next input (a press, or a release if you're holding) would
-    // let you survive, brighter for longer; red where it wouldn't; grey
+    // let you survive, brighter for longer; red where it wouldn't; yellow
+    // where a click would change nothing (in the air, no orb); grey
     // while not checked yet. Each frame checks only new ticks (3 ms at most)
     // and keeps the rest, so the dots fill in within a few frames.
     void drawDebugGraph() {
@@ -798,10 +799,19 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 std::erase_if(gc.color, [](auto const& kv) { return kv.first < g_tick; });
                 std::erase_if(gc.pos, [](auto const& kv) { return kv.first < g_tick; });
                 int n = std::min(e.baseEnd, static_cast<int>(e.basePos.size()) - 1);
+                constexpr int kNoEffectTicks = 30; // a tap that changes nothing for this long is yellow
+                std::vector<CCPoint> plain;        // your path with no input, for the yellow check
+                bool needPlain = false;
+                if (target) for (int d = 0; d <= n; ++d) if (!gc.color.count(g_tick + d)) needPlain = true;
+                if (needPlain) plain = e.trace(0, false, n + kNoEffectTicks + 1).pos;
                 for (int d = 0; d <= n; ++d) {
                     int abs = g_tick + d;
                     gc.pos[abs] = e.basePos[d];
                     if (gc.color.count(abs) || sim::overBudget()) continue;
+                    if (target && e.tapChangesNothing(d, plain, kNoEffectTicks)) {
+                        gc.color[abs] = {1.f, 0.85f, 0.1f, 0.9f}; // yellow: a click here does nothing
+                        continue;
+                    }
                     int room = e.room(d, target);
                     Res r = room == kSurvived ? Res::Yes : (room < 0 ? Res::Unknown : e.savable(d, target));
                     if (r == Res::Yes) {

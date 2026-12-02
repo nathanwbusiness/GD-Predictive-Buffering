@@ -626,6 +626,22 @@ namespace look {
             return cut ? Res::Unknown : Res::No;
         }
 
+        // Debug graph: would a tap (press, let go next tick) on tick d leave
+        // the path exactly as it is for `len` ticks? `base` is the path with
+        // no input, position before each tick from tick 0.
+        bool tapChangesNothing(int d, std::vector<CCPoint> const& base, int len) {
+            if (!has(d)) return false;
+            load(levels[0][d]);
+            if (heldNow) return false;
+            for (int u = d; u < d + len; ++u) {
+                if (u + 1 >= static_cast<int>(base.size())) return u > d;
+                St st = step(u == d, u);
+                if (st != St::Alive) return false;
+                if (ccpDistance(sim::player->getPosition(), base[u + 1]) > 0.01f) return false;
+            }
+            return true;
+        }
+
         // The path with the input on tick d and nothing else, `len` ticks
         // long, collecting the obstacles it passes near.
         Trace trace(int d, bool target, int len) {
