@@ -1,3 +1,10 @@
+# v2.1.0
+- Wave: the look-ahead judged nearly every input fatal. The likely cause: it asked for survival over far too long a stretch (the whole buffer window plus 150 ticks), with a limited number of follow-up clicks, which dense wave sections can't meet. Each input is now checked over a stretch that fits the mode (wave 0.3 s, ship 0.4 s, others 0.5 s) from the tick the input lands on.
+- Letting go for you is much stricter: only when holding on crashes, letting go yourself next tick or later can't save you, and letting go now survives the whole look-ahead on its own. Before, it could drop you into floor spikes.
+- Wave: the 100 ms "time to react" rule is gone. An early input now waits when a later tick in the window gets past the spot where it would crash, through the same opening (an early click into a gap). Waiting only to hit the same wall later doesn't count, so open space and straight sections are left alone.
+- Dash orbs: while dashing, releases are timed like wave in every mode (cube too), and the mod can end a dash for you if that's the only way to survive. A press onto a dash orb uses the cube rule.
+- Debug Graph also logs what killed the hidden player for each held or rescued input, and warns in the Geode log when the hidden player's path left yours or it crashed where you survived.
+
 # v2.0.1
 - Debug Graph: dots no longer stay grey. Ticks it has already checked are kept from frame to frame while you follow the same path, so each frame only checks the new ones and every dot gets colored within a few frames. It starts over when you press or release, or leave the predicted path.
 

@@ -11,14 +11,17 @@ If you let go before a held press was sent, it still lands as a tap on that tick
 For every tick in the Buffer Window, the mod works out how long you'd survive if your input landed there. Presses and releases follow the same rules:
 
 - **The input would kill you**: it waits for the tick that survives longest.
-- **The input is fine and leaves you time to react**: it goes through. That's your route.
-- **The input only survives if you correct it right away, and a later tick survives longer through the same opening**: it waits for that tick. One well-timed click does the job of click, release and click again. "Same opening" means no block or spike sits between the two paths. If the later tick would take a different route, yours wins and the input goes through.
+- **A later tick gets past the spot where your input would crash, through the same opening**: it waits for that tick. That's an early click into a gap. "Same opening" means no block or spike sits between the two paths. If the later tick would take a different route, yours wins.
+- **Anything else goes straight through.** Waiting only to hit the same wall a bit later doesn't count, so in open space and straight sections you have full freedom.
 
 ## Robot and ship
 Presses work like cube: straight through unless nothing could save you. Releases work like wave.
 
+## Dash orbs
+While you're dashing, in any mode, releases work like wave, and the mod can end the dash for you (see below). A press onto a dash orb works like cube.
+
 ## Letting go for you
-In robot, ship and wave, if you're holding and letting go is the only way to survive, the mod lets go for you on the latest tick that still works. It never presses for you, so to go back up you let go and press again.
+In robot, ship and wave, and in any mode while dashing: if you're holding, letting go is the only way to survive, and letting go right now clearly survives, the mod lets go for you on the latest tick that still works. It never presses for you, so to go back up you let go and press again.
 
 ## Settings
 - **Enabled**, and **Toggle Hotkey** (F8) to switch it on or off during a level.

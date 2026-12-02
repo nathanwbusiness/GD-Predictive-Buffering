@@ -6,7 +6,7 @@
 	},
 	"id": "nathan.predictive-input-buffer",
 	"name": "Predictive Input Buffering",
-	"version": "v2.0.1",
+	"version": "v2.1.0",
 	"developer": "Nathan",
 	"description": "You stay in control: the mod only steps in when an input would get you killed or was clearly early.",
 	"tags": [
@@ -45,7 +45,7 @@
 		"debug-graph": {
 			"type": "bool",
 			"name": "Debug Graph",
-			"description": "While you play, draw one dot per tick of the buffer window along your upcoming path: <cg>green</c> where your next input (a press, or a release while you hold) would let you survive, brighter for longer, <cr>red</c> where it wouldn't, grey where the look-ahead ran out of time. The bottom-left corner shows why the mod last held or sent an input, and the same goes to the Geode log. Costs some FPS.",
+			"description": "While you play, draw one dot per tick of the buffer window along your upcoming path: <cg>green</c> where your next input (a press, or a release while you hold) would let you survive, brighter for longer, <cr>red</c> where it wouldn't, grey where the look-ahead ran out of time. The bottom-left corner shows why the mod last held or sent an input, and the same goes to the Geode log. Costs some FPS. It also writes what killed the hidden look-ahead player, and warns in the log when its prediction didn't match what really happened to you.",
 			"default": false
 		}
 	}

@@ -40,6 +40,9 @@ namespace sim {
     inline PlayerObject* source = nullptr; // the real player being simulated
     inline std::vector<GameObject*> used;  // orbs/pads the hidden player used
     inline int curTick = 0;
+    // What killed the hidden player last (for the debug log).
+    inline GameObject* killer = nullptr;
+    inline CCPoint deathPos{};
     inline std::vector<int> ringUses;  // ticks the hidden player jumped off an orb
 
     // While tracing a route: solids and hazards near the hidden player.
@@ -190,7 +193,9 @@ namespace look {
 
     enum class Res { No, Yes, Unknown };
 
-    inline constexpr int kHorizon = 150;     // ticks after an input that count as "survived"
+    // Ticks after an input that count as "survived". Each engine is given
+    // one per game mode (see horizonFor in main.cpp).
+    inline constexpr int kHorizon = 120;
     inline constexpr int kMaxFollowUps = 8;  // later clicks a rescue may need
     // How many ticks before a death a follow-up click is tried.
     inline constexpr int kOffsets[] = {1, 2, 3, 5, 7, 10, 14, 19, 25, 32, 40, 50, 62, 76, 92};
@@ -333,7 +338,10 @@ namespace look {
         int death = kSurvived;
     };
 
-    struct Known { int best; int death; int depth; };
+    // `reach` is the horizon a result was worked out for: a survival holds
+    // for any shorter horizon, a failure for any longer one.
+    struct Known { int best; int death; int depth; int reach; };
+    struct RunEnd { int death; int reach; };
 
     // One decision's look-ahead. Holds the hidden player from construction
     // to destruction. The base path is "you don't change anything": the
@@ -344,12 +352,14 @@ namespace look {
         int baseEnd = -1;          // last tick with a base snapshot
         int baseDeath = kSurvived; // the base path dies here
         std::vector<CCPoint> basePos;
-        int end = 0;               // ticks past this count as surviving
+        int horizon = kHorizon;    // ticks after an input that count as surviving
+        int end = 0;               // ticks past this count as surviving (current question)
         bool cut = false;          // the last answer was cut short by the time limit
-        std::unordered_map<uint64_t, int> runEnd; // state -> tick its no-change run dies
+        std::unordered_map<uint64_t, RunEnd> runEnd; // state -> how its no-change run ends
         std::unordered_map<uint64_t, Known> memo; // state -> best result of a full search
 
-        Engine(GJBaseGameLayer* gl, PlayerObject* p, bool held, int window) : startHeld(held) {
+        Engine(GJBaseGameLayer* gl, PlayerObject* p, bool held, int window, int h = kHorizon)
+            : startHeld(held), horizon(h) {
             if (!p || !sim::ensure(gl)) return;
             sim::copyState(p);
             sim::running = true;
@@ -365,9 +375,7 @@ namespace look {
                 if (p->m_touchingRings) arr->addObjectsFromArray(p->m_touchingRings);
             }
             ok = true;
-            // One horizon for every question this engine answers, so results
-            // from different input ticks can be merged and compared.
-            end = window + kHorizon;
+            end = window + horizon;
             for (int u = 0; u <= window; ++u) {
                 save(snapAt(0, u));
                 basePos.push_back(sim::player->getPosition());
@@ -432,14 +440,18 @@ namespace look {
             for (int u = t; u < end; ++u) {
                 uint64_t k = stateKey(u);
                 auto it = runEnd.find(k);
-                if (it != runEnd.end()) { death = it->second; break; }
+                if (it != runEnd.end()) {
+                    int dd = it->second.death;
+                    if (dd != kSurvived) { death = dd < end ? dd : kSurvived; break; }
+                    if (it->second.reach >= end) { death = kSurvived; break; }
+                }
                 keys.push_back(k);
                 St st = step(held, u);
                 if (st == St::Died) { death = u; break; }
                 if (st == St::Timeout) { cut = true; return -1; }
                 if (st == St::Unknown) break;
             }
-            for (auto k : keys) runEnd[k] = death;
+            for (auto k : keys) runEnd[k] = {death, end};
             return death;
         }
 
@@ -454,7 +466,10 @@ namespace look {
                 uint64_t k = stateKey(u);
                 uint64_t mk = memoKey(k, last, u);
                 auto it = memo.find(mk);
-                if (it != memo.end() && (it->second.best == kSurvived || it->second.depth >= depthLeft)) {
+                bool valid = it != memo.end() && (it->second.best == kSurvived
+                    ? it->second.reach >= end
+                    : (it->second.depth >= depthLeft && it->second.reach <= end));
+                if (valid) {
                     mergeAt = u; tail = it->second.best; s = it->second.death;
                     break;
                 }
@@ -467,9 +482,9 @@ namespace look {
                 if (st == St::Unknown) break;
                 if (touchingOrb()) orbs.push_back(u);
             }
-            if (!cut) for (auto k : plain) runEnd[k] = s;
+            if (!cut) for (auto k : plain) runEnd[k] = {s, end};
             if (tail == kSurvived || (tail < 0 && s == kSurvived)) {
-                for (auto mk : keys) memo[mk] = {kSurvived, kSurvived, depthLeft};
+                for (auto mk : keys) memo[mk] = {kSurvived, kSurvived, depthLeft, end};
                 return kSurvived;
             }
             int best = std::max(s, tail);
@@ -502,7 +517,7 @@ namespace look {
                     if (!apply(level, t0, c.k, c.act)) { c.death = -1; continue; }
                     c.death = probe(c.k);
                     if (c.death == kSurvived) {
-                        for (auto mk : keys) memo[mk] = {kSurvived, kSurvived, depthLeft};
+                        for (auto mk : keys) memo[mk] = {kSurvived, kSurvived, depthLeft, end};
                         return kSurvived;
                     }
                 }
@@ -514,7 +529,7 @@ namespace look {
                     int r = search(level + 1, c.k, c.k, depthLeft - 1);
                     results.push_back({c.k, r});
                     if (r == kSurvived) {
-                        for (auto mk : keys) memo[mk] = {kSurvived, kSurvived, depthLeft};
+                        for (auto mk : keys) memo[mk] = {kSurvived, kSurvived, depthLeft, end};
                         return kSurvived;
                     }
                     best = std::max(best, r);
@@ -530,7 +545,7 @@ namespace look {
                 for (int i = static_cast<int>(keys.size()) - 1; i >= 0; --i) {
                     int u = t0 + i;
                     while (j > 0 && results[j - 1].first >= u) suffix = std::max(suffix, results[--j].second);
-                    memo[keys[i]] = {suffix, s, depthLeft};
+                    memo[keys[i]] = {suffix, s, depthLeft, end};
                 }
             }
             return best;
@@ -539,11 +554,12 @@ namespace look {
         bool has(int d) const { return ok && d >= 0 && d <= baseEnd; }
 
         // How long you last (ticks after d) if the input lands on tick d and
-        // nothing else happens. kSurvived = to the end of the horizon.
+        // nothing else happens. kSurvived = the whole horizon after d.
         // -1 = unknown (time limit).
         int room(int d, bool target, bool tap = false) {
             if (!has(d)) return -1;
             cut = false;
+            end = d + horizon;
             int t = startAt(d, target, tap);
             if (t < 0) return cut ? -1 : 0;
             int death = probe(t);
@@ -558,6 +574,7 @@ namespace look {
             if (!has(d)) return Res::No;
             cut = false;
             if (sim::overBudget()) return Res::Unknown;
+            end = d + horizon;
             int t = startAt(d, target, tap);
             if (t < 0) return cut ? Res::Unknown : Res::No;
             int r = search(1, t, last == INT_MIN ? t : last, kMaxFollowUps);
@@ -574,6 +591,7 @@ namespace look {
             load(levels[0][d]);
             setButton(target);
             sim::collect = true;
+            sim::killer = nullptr;
             for (int u = d; u < len; ++u) {
                 tr.pos.push_back(sim::player->getPosition());
                 St st = step(target, u);
