@@ -1,6 +1,7 @@
 # v1.6.0
 - Spam detection: when your last 4 presses/releases came fast (Spam Speed, default 110 ms apart on average), the mod stays out of the way. Releases go through right away and are never held longer than you, and presses only wait if they would kill you before you could react. Works in every mode; made for wave spam.
 - Ship: by default ship now works the same way all the time (Ship Timing: "Only near death"). Holding a bit longer in ship builds up speed, so the old timing often held your press or release back and sent you higher or lower than you wanted. Set Ship Timing to "Full timing" for the old behaviour.
+- Spider (and cube, ball, UFO, swing): the mod no longer holds longer than you after you let go. In spider, holding longer could teleport you again when you landed, so one click could teleport you several times (in cube it could add a jump). Holding longer is now only used where hold length matters: wave, robot, and ship on Full timing.
 - Lag spikes: each press/release now has a time limit for looking ahead (Max Look-ahead Time, default 4 ms). When it runs out, the mod uses what it found so far, or lets the input straight through. Each simulated step is also a little cheaper.
 
 # v1.5.3

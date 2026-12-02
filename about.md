@@ -21,9 +21,9 @@ If no tick in the window is clear, it uses the tick that survives longest.
 
 ## Game modes
 The same timing applies to every mode, and each can be turned off on its own:
-- **Wave, swing**: both when you start holding and when you let go matter, so both are timed.
+- **Wave**: both when you start holding and when you let go matter, so both are timed.
 - **Ship**: by default only steps in near death: releases go straight through, presses wait only if they'd kill you before you could react.
-- **Cube, ball, UFO, spider**: the press is what counts and gets timed. Letting go early can still be extended if staying held (e.g. an auto-jump on landing) keeps you alive longer.
+- **Cube, ball, UFO, spider, swing**: the press is what counts and gets timed. Letting go always goes through right away, so holding never adds an extra jump, flip or teleport.
 - **Robot**: the press is timed, and the release too, which effectively picks the jump height that survives.
 - **Orbs and pads**: covered in every mode; a press that would use an orb into spikes waits until it's safe, and an orb you could still press to escape counts as a way out.
 - **Dual mode**: when one button moves both players, it keeps both alive. Platformer levels are left alone.

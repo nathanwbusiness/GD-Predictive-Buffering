@@ -644,7 +644,12 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         // right away (it never holds longer than you), and a press only waits
         // if it would kill you before you could react (see bestDelay).
         bool nearDeathOnly = spamming(b) || (p->m_isShip && shipNearDeath());
-        int d = (nearDeathOnly && !target) ? 0
+        // Holding longer than you is only allowed where how long you hold
+        // matters (wave direction, robot jump height, ship on Full timing).
+        // In cube, ball, UFO, spider and swing it could only add an action you
+        // didn't make, like a spider teleport or cube jump when you land.
+        bool holdMatters = p->m_isDart || p->m_isRobot || (p->m_isShip && !shipNearDeath());
+        int d = (!target && (nearDeathOnly || !holdMatters)) ? 0
             : bestDelay(this, p, shared ? m_player2 : nullptr, b, target, nearDeathOnly);
         if (d == 0) {
             setGame(target, idx);
