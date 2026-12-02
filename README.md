@@ -1,6 +1,6 @@
 # Predictive Input Buffering
 
-A [Geode](https://geode-sdk.org) mod for **Geometry Dash 2.2091 (Windows and macOS)** that blocks the frames of your jump hold that would kill you, so you can't jump too early or hold too long. It never presses for you.
+A [Geode](https://geode-sdk.org) mod for **Geometry Dash 2.2091 (Windows and macOS)** that lets your presses and releases be early: each one reaches the game on the tick (within the buffer window) that keeps you alive longest.
 
 See [about.md](about.md) for what it does from a player's point of view.
 
@@ -23,14 +23,14 @@ geode build
 ## How the code works (`src/main.cpp`)
 | Hook | Runs | Purpose |
 |---|---|---|
-| `GJBaseGameLayer::handleButton` | on every input | Records the real button; a new press only reaches the game if the rule allows it |
-| `GJBaseGameLayer::processCommands` | each physics tick (240/s) | While the button is held, runs the rule and tells the game pressed/released for this tick |
+| `GJBaseGameLayer::handleButton` | on every input | Records the real button; picks the tick the press/release reaches the game |
+| `GJBaseGameLayer::processCommands` | each physics tick (240/s) | Sends held-back presses/releases when their tick comes |
 | `GJBaseGameLayer::collisionCheckObjects` | during lookahead | Lets the hidden player touch only blocks, hazards, orbs and pads; portals/coins end the lookahead |
 | `EnhancedGameObject::activatedByPlayer` / `hasBeenActivatedByPlayer` | during lookahead | Orbs/pads used by the hidden player stay unused for the real one |
 | `PlayLayer::destroyPlayer` | on death | The hidden player's death is recorded instead of killing you |
 | `PlayerObject::update` | each tick | Records the physics step size for the hidden player |
 
-The rule: the game sees the held button on this tick unless "hold this tick, then let go" dies within the lookahead **and** doing the same thing up to 12 ticks later survives longer.
+The rule: when the button changes, every tick in the buffer window is simulated with the change sent on that tick (and kept), and the tick with the longest survival is used (earliest on ties).
 
 ## Notes and limitations
 - On Mac keyboards F8 is a media key by default, so press **fn+F8**, or rebind the hotkey in the mod settings.
