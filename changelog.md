@@ -1,3 +1,6 @@
+# v1.3.1
+- Fix a jump sometimes getting through one tick too early: the rule now compares against holding up to 12 ticks (50 ms) later, not just the next tick.
+
 # v1.3.0
 - New core rule: every tick you hold jump, the mod checks whether "hold this tick, then let go" would kill you. If it would, and waiting a tick would help, the game does not see your button on that tick. This stops jumping too early and holding too long, in every game mode.
 - The mod never presses for you: the early-press replay and held-back presses are gone.

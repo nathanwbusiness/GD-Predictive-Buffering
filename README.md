@@ -30,7 +30,7 @@ geode build
 | `PlayLayer::destroyPlayer` | on death | The hidden player's death is recorded instead of killing you |
 | `PlayerObject::update` | each tick | Records the physics step size for the hidden player |
 
-The rule: the game sees the held button on this tick unless "hold this tick, then let go" dies within the lookahead **and** "let go this tick, hold the next, then let go" survives longer.
+The rule: the game sees the held button on this tick unless "hold this tick, then let go" dies within the lookahead **and** doing the same thing up to 12 ticks later survives longer.
 
 ## Notes and limitations
 - On Mac keyboards F8 is a media key by default, so press **fn+F8**, or rebind the hotkey in the mod settings.

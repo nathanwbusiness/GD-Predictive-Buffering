@@ -6,7 +6,7 @@
 	},
 	"id": "nathan.predictive-input-buffer",
 	"name": "Predictive Input Buffering",
-	"version": "v1.3.0",
+	"version": "v1.3.1",
 	"developer": "Nathan",
 	"description": "Blocks the frames of your jump hold that would kill you, so you can't jump too early or hold too long. It never presses for you.",
 	"tags": [

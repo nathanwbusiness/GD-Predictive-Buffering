@@ -147,9 +147,7 @@ namespace sim {
 
     struct Plan {
         bool startHeld;     // button state the game currently sees
-        bool tick0;         // held on the first simulated tick?
-        bool tick1;         // held on the second?
-        bool rest;          // held from then on?
+        int pressAt;        // the one tick the button is held (released otherwise)
     };
 
     // Ticks survived (0 = dies on the first tick), or kSurvived.
@@ -170,7 +168,7 @@ namespace sim {
 
         int result = kSurvived;
         for (int t = 0; t < horizon; ++t) {
-            bool want = t == 0 ? plan.tick0 : (t == 1 ? plan.tick1 : plan.rest);
+            bool want = t == plan.pressAt;
             if (want != held) {
                 if (want) player->pushButton(PlayerButton::Jump);
                 else player->releaseButton(PlayerButton::Jump);
@@ -251,23 +249,37 @@ namespace sim {
 namespace {
     std::string fmtSurv(int s) { return s == kSurvived ? std::string("all") : std::to_string(s); }
 
+    // How many later ticks the rule compares against before letting a press
+    // through (12 ticks = 50 ms).
+    constexpr int kMaxDelay = 12;
+
     // The core rule. While the button is down, the game sees it on this tick
-    // unless "hold this tick, then let go" dies within the lookahead AND
-    // "let go this tick, hold the next one, then let go" lives longer
-    // (i.e. waiting a tick actually helps).
+    // unless "hold this tick, then let go" dies within the lookahead AND doing
+    // the same thing a few ticks later (up to kMaxDelay) would live longer.
+    //
+    // Comparing only against the very next tick let a jump through one tick
+    // early when jumping now and one tick later both hit the same spike at
+    // the same moment, even though two ticks later would clear it.
     bool allowHold(GJBaseGameLayer* gl, PlayerObject* p, PlayerBuffer& b) {
         int horizon = lookaheadTicks();
         sim::stepsUsed = 0;
-        int now = sim::run(gl, p, {b.gdHeld, true, false, false}, horizon);
+        int now = sim::run(gl, p, {b.gdHeld, 0}, horizon);
         bool allow = true;
-        int wait = -1;
+        int better = -1, betterAt = -1;
         if (now != kSurvived) {
-            wait = sim::run(gl, p, {b.gdHeld, false, true, false}, horizon);
-            allow = wait <= now;
+            for (int d = 1; d <= kMaxDelay; ++d) {
+                int later = sim::run(gl, p, {b.gdHeld, d}, horizon);
+                if (later < d) break;           // dies while waiting: later ticks can't help
+                if (later > now) { allow = false; better = later; betterAt = d; break; }
+            }
         }
         if (debugLog() && b.lastDecision != (allow ? 1 : 0)) {
-            log::info("PIB: {} (hold now then let go: dies at {}, wait a tick: {})",
-                allow ? "allow" : "block", fmtSurv(now), wait < 0 ? std::string("-") : fmtSurv(wait));
+            if (allow) {
+                log::info("PIB: allow (hold now then let go: dies at {})", fmtSurv(now));
+            } else {
+                log::info("PIB: block (hold now then let go: dies at {}; {} tick(s) later: {})",
+                    fmtSurv(now), betterAt, fmtSurv(better));
+            }
         }
         b.lastDecision = allow ? 1 : 0;
         return allow;
@@ -374,6 +386,9 @@ class $modify(PIBPlayer, PlayerObject) {
     void update(float dt) {
         // Learn the step size the game really uses, for the hidden player.
         if (!sim::running && this != sim::player && dt > 0.f && m_gameLayer && this == m_gameLayer->m_player1) {
+            if (debugLog() && std::fabs(dt - sim::stepDt) > 1e-6f) {
+                log::info("PIB: physics step size {:.6f}", dt);
+            }
             sim::stepDt = dt;
         }
         PlayerObject::update(dt);
