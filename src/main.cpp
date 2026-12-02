@@ -466,11 +466,20 @@ namespace {
     // If no tick qualifies, the best outcome is used.
     // `other` is the second player when one button controls both (dual mode
     // without 2-player): then the worse of the two counts.
+    // How much the mod may hold an input back.
+    enum class Style {
+        Clear,     // wave: wait for the clear tick (room comparison, orb timing)
+        NearDeath, // spamming, ship: wait only if you couldn't react in time
+        AnyWay,    // cube-like modes: wait only if no later inputs at all could save you
+    };
+
     int bestDelay(GJBaseGameLayer* gl, PlayerObject* p, PlayerObject* other,
-                  PlayerBuffer const& b, bool target, bool nearDeathOnly) {
+                  PlayerBuffer const& b, bool target, Style style) {
         int window = windowTicks();
         int horizon = survivalTicks();
-        int reaction = reactionTicks();
+        // AnyWay: follow-up inputs may come on any later tick, not just after
+        // your reaction time ("any conceivable way to survive").
+        int reaction = style == Style::AnyWay ? 1 : reactionTicks();
         sim::startClock(thinkMs());
         Ctx ctx{gl, p, other, b.gdHeld, {}};
 
@@ -498,15 +507,15 @@ namespace {
         bool orb = false;
         for (int d = 0; bestD < 0 && known(d); ++d) {
             bool better = false;
-            if (res[d].firstRing < d + reaction) {
+            if (style != Style::AnyWay && res[d].firstRing < d + reaction) {
                 for (int e = d + 1; !better && known(e); ++e) better = beats(res[e], res[d]);
                 if (!better && savable(d)) { bestD = d; orb = true; }
                 continue;
             }
             if (res[d].death == kSurvived) { bestD = d; break; } // full room, and orb presses alone save you
-            // Near death only: skip the room comparison, so the input goes through
-            // unless it would kill you before you could react.
-            for (int e = d + 1; !nearDeathOnly && !better && known(e); ++e)
+            // NearDeath / AnyWay: skip the room comparison, so the input goes
+            // through unless you couldn't be saved after it.
+            for (int e = d + 1; style == Style::Clear && !better && known(e); ++e)
                 better = room(e) - room(d) > (e - d) + reaction;
             if (!better && savable(d)) bestD = d;
         }
@@ -527,7 +536,7 @@ namespace {
             log::info("PIB: {} sent {} tick(s) late ({}{}{}; now: {}, room {}; sent: {}, room {}, {} follow-up press(es); {} steps)",
                 target ? "press" : "release", bestD,
                 clear ? "clear" : "no clear tick, best outcome", orb ? ", orb timing" : "",
-                nearDeathOnly ? ", near death only" : "",
+                style == Style::AnyWay ? ", any way to survive" : style == Style::NearDeath ? ", near death only" : "",
                 fmtSurv(res[0].death), room(0), fmtSurv(res[bestD].death), room(bestD),
                 res[bestD].presses, sim::stepsUsed);
         }
@@ -649,8 +658,13 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         // In cube, ball, UFO, spider and swing it could only add an action you
         // didn't make, like a spider teleport or cube jump when you land.
         bool holdMatters = p->m_isDart || p->m_isRobot || (p->m_isShip && !shipNearDeath());
+        // Cube, ball, UFO, robot, spider and swing: an input is only held back
+        // if it would kill you no matter what you did afterwards. If any way to
+        // survive exists, it goes through right away.
+        bool cubeLike = !p->m_isShip && !p->m_isDart;
+        Style style = cubeLike ? Style::AnyWay : nearDeathOnly ? Style::NearDeath : Style::Clear;
         int d = (!target && (nearDeathOnly || !holdMatters)) ? 0
-            : bestDelay(this, p, shared ? m_player2 : nullptr, b, target, nearDeathOnly);
+            : bestDelay(this, p, shared ? m_player2 : nullptr, b, target, style);
         if (d == 0) {
             setGame(target, idx);
             b.changedThisTick = true;

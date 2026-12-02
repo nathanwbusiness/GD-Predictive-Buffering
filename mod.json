@@ -6,7 +6,7 @@
 	},
 	"id": "nathan.predictive-input-buffer",
 	"name": "Predictive Input Buffering",
-	"version": "v1.6.0",
+	"version": "v1.6.1",
 	"developer": "Nathan",
 	"description": "Lets your presses and releases be early: each one waits (within the buffer window) until it is clear, then reaches the game.",
 	"tags": [
@@ -95,7 +95,7 @@
 		"reaction-ticks": {
 			"type": "int",
 			"name": "Reaction Time",
-			"description": "How much room an input must leave you, in physics ticks. A click waits if a later tick in the buffer window gives you more than this much extra room (an early click into a tight gap), and only goes through if you could still save yourself with your next input at least this many ticks later, or with a press on an orb. Higher waits more often and is safer in tight gaps; lower lets clicks through sooner, e.g. for fast wave spam. 16 ticks is about 67 ms.",
+			"description": "Wave and ship: how much room an input must leave you, in physics ticks. In wave, a click waits if a later tick in the buffer window gives you more than this much extra room (an early click into a tight gap). In wave and ship, it only goes through if you could still save yourself with your next input at least this many ticks later, or with a press on an orb. Cube-like modes ignore this: there an input only waits if nothing you could do afterwards would save you. Higher waits more often and is safer in tight gaps; lower lets clicks through sooner, e.g. for fast wave spam. 16 ticks is about 67 ms.",
 			"default": 16,
 			"min": 1,
 			"max": 120,
