@@ -38,6 +38,10 @@
 
 using namespace geode::prelude;
 
+// GameObject fields that mark an orb/pad as already used by player 1 / 2.
+#define PIB_USED_1 m_activatedByPlayer1
+#define PIB_USED_2 m_activatedByPlayer2
+
 namespace {
     constexpr int kJumpButton = 1; // PlayerButton::Jump (2/3 are platformer left/right)
     constexpr int kNoSwitch = INT_MAX / 4;
@@ -160,8 +164,11 @@ namespace sim {
     float stepDt = 0.25f;           // overwritten with the game's real step size
     int stepsUsed = 0;
 
+    // Orbs/pads the hidden player touched (their "used" state is restored).
     struct Saved { GameObject* obj; bool a; bool b; };
     std::vector<Saved> saved;
+    bool& usedFlag1(GameObject* o) { return o->PIB_USED_1; }
+    bool& usedFlag2(GameObject* o) { return o->PIB_USED_2; }
 
     void destroy() {
         if (player) { player->removeFromParent(); player->release(); }
@@ -188,7 +195,7 @@ namespace sim {
     // use it up for the real one.
     void save(GameObject* o) {
         for (auto& s : saved) if (s.obj == o) return;
-        saved.push_back({o, o->m_hasBeenActivated, o->m_hasBeenActivatedByPlayer2});
+        saved.push_back({o, usedFlag1(o), usedFlag2(o)});
     }
 
     void copyState(PlayerObject* real) {
@@ -254,8 +261,8 @@ namespace sim {
         if (held) player->releaseButton(PlayerButton::Jump);
 
         for (auto& s : saved) {
-            s.obj->m_hasBeenActivated = s.a;
-            s.obj->m_hasBeenActivatedByPlayer2 = s.b;
+            usedFlag1(s.obj) = s.a;
+            usedFlag2(s.obj) = s.b;
         }
         saved.clear();
         running = false;
@@ -471,11 +478,11 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     }
 
     // ---- 3. the hidden player only touches what we can simulate --------------
-    void collisionCheckObjects(PlayerObject* player, gd::vector<GameObject*>* objects, int count, float dt) {
+    void collisionCheckObjects(PlayerObject* player, std::vector<GameObject*>* objects, int count, float dt) {
         if (!sim::running || player != sim::player || !objects) {
             return GJBaseGameLayer::collisionCheckObjects(player, objects, count, dt);
         }
-        gd::vector<GameObject*> keep;
+        std::vector<GameObject*> keep;
         auto rect = player->getObjectRect();
         int n = std::min<int>(count, static_cast<int>(objects->size()));
         for (int i = 0; i < n; ++i) {
