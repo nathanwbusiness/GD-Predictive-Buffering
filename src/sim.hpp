@@ -44,10 +44,9 @@ namespace sim {
     inline GameObject* killer = nullptr;
     inline CCPoint deathPos{};
     inline std::vector<int> ringUses;  // ticks the hidden player jumped off an orb
-    // How the hidden player died (debug log), and v2.1.7 wall checks.
+    // How the hidden player died (debug log).
     inline char const* deathHow = "";
-    inline bool inPost = false;            // inside the game's after-collision check
-    inline GameObject* wallHit = nullptr;  // backup check: inside a block's side
+    inline int wallDeaths = 0;             // debug stats
 
     // While tracing a route: solids and hazards near the hidden player.
     inline bool collect = false;
@@ -264,7 +263,15 @@ namespace look {
 
     inline void load(Snap const& s) {
         auto* p = sim::player;
+        // In the editor the game has no PlayLayer, and loading a checkpoint
+        // in any mode but cube reads it (crash, v2.1.7). Lend it the editor
+        // for this call: it only uses the shared game-layer parts.
+        auto* gm = GameManager::get();
+        bool lend = gm && !gm->m_playLayer && sim::owner;
+        if (lend) gm->m_playLayer = reinterpret_cast<PlayLayer*>(sim::owner);
         p->loadFromCheckpoint(s.cp);
+        if (lend) gm->m_playLayer = nullptr;
+        p->m_maybeIsColliding = false;
         p->m_isDead = false;
         // A checkpoint doesn't keep that the button is held (the wave went
         // down after every load), so press it again, with no orbs in reach,
@@ -291,17 +298,6 @@ namespace look {
         sim::unknown = false;
     }
 
-    // What the game's own pre-collision step does (inlined on Windows, so it
-    // can't be called): forget last step's touches.
-    inline void preCollision(PlayerObject* p) {
-        p->m_wasCollidingTopOrBottom = p->m_collidedTopMinY != 0 || p->m_collidedBottomMaxY != 0;
-        p->m_collidedTopMinY = 0;
-        p->m_collidedBottomMaxY = 0;
-        p->m_collidedLeftMaxX = 0;
-        p->m_collidedRightMinX = 0;
-        p->m_collidedObject = nullptr;
-    }
-
     inline void setButton(bool want) {
         if (want == heldNow) return;
         if (want) sim::player->pushButton(PlayerButton::Jump);
@@ -312,23 +308,19 @@ namespace look {
     inline St step(bool want, int t) {
         sim::curTick = t;
         setButton(want);
-        sim::wallHit = nullptr;
+        sim::player->m_maybeIsColliding = false;
         sim::player->update(sim::stepDt);
-        preCollision(sim::player);
         sim::owner->checkCollisions(sim::player, sim::stepDt, false);
-        // v2.1.7: the game kills you for hitting a wall or a block's side in
-        // its after-collision check, which the hidden player used to skip, so
-        // it flew through walls. Run it, and keep a backup check in case.
-        if (!sim::died) {
-            sim::inPost = true;
-            sim::player->postCollision(sim::stepDt, false);
-            sim::inPost = false;
-        }
-        if (!sim::died && sim::wallHit) {
+        // The hidden player isn't a PlayLayer player, so when it hits a wall,
+        // a block's side or gets squeezed, the game doesn't destroy it: it
+        // only sets this flag (the editor's "took damage" flash). v2.1.6 and
+        // earlier never read it, so the hidden player flew through walls.
+        if (!sim::died && sim::player->m_maybeIsColliding) {
             sim::died = true;
-            sim::killer = sim::wallHit;
-            sim::deathHow = "inside a block (backup check)";
+            sim::killer = sim::player->m_collidedObject;
+            sim::deathHow = "wall, block side or squeeze";
             sim::deathPos = sim::player->getPosition();
+            ++sim::wallDeaths;
         }
         ++sim::steps;
         if ((sim::steps & 7) == 0 && sim::Clock::now() > sim::hardDeadline) {
