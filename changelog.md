@@ -1,4 +1,5 @@
 # v2.1.4
+- Windows only for now: the macOS build is no longer made.
 - Fixed the main cause of the bad wave decisions: whenever the look-ahead rewound the hidden player to a moment where the button was held, it forgot the button was held, so a held wave went down instead of up. Every "what if I keep holding" check was wrong, which led to "no tick survives", needless waits and rescue releases into spikes. The hidden player now presses again after each rewind (with orbs out of reach) and keeps the rest of its press state.
 - With Click Between Steps on, a click gets a short half-length update of its own. The hidden player used that short step for the whole look-ahead afterwards, moving at half speed. It now keeps the normal step size.
 - Debug log: the second comparison now runs the hidden player straight through without rewinding, to confirm the fix.

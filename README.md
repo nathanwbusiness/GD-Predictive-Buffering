@@ -1,19 +1,18 @@
 # Predictive Input Buffering
 
-A [Geode](https://geode-sdk.org) mod for **Geometry Dash 2.2091 (Windows and macOS)** that keeps you in control: a hidden copy of your player runs ahead, and the mod only steps in when an input would get you killed or was clearly early.
+A [Geode](https://geode-sdk.org) mod for **Geometry Dash 2.2091 (Windows)** that keeps you in control: a hidden copy of your player runs ahead, and the mod only steps in when an input would get you killed or was clearly early.
 
 See [about.md](about.md) for what it does from a player's point of view.
 
 ## Build with GitHub Actions (recommended)
 1. Create a GitHub repo and push this folder to it.
 2. The **Build Geode Mod** workflow (`.github/workflows/build.yml`) runs on every push.
-3. Open the run under **Actions** and download the **Build Output** artifact. It contains one combined `nathan.predictive-input-buffer.geode` that works on both Windows and macOS (Intel and Apple Silicon).
+3. Open the run under **Actions** and download the **Build Output** artifact. It contains `nathan.predictive-input-buffer.geode` for Windows.
 4. Copy that file into your Geode mods folder and restart the game:
-   - Windows: `Geometry Dash/geode/mods/`
-   - macOS: `~/Library/Application Support/GeometryDash/geode/mods/`
+   `Geometry Dash/geode/mods/`
 
 ## Build locally
-Windows: Visual Studio 2022 (C++ workload). macOS: Xcode command-line tools. Both need CMake 3.21 or newer and the [Geode CLI](https://docs.geode-sdk.org/getting-started/geode-cli).
+Visual Studio 2022 (C++ workload), CMake 3.21 or newer and the [Geode CLI](https://docs.geode-sdk.org/getting-started/geode-cli).
 ```sh
 geode sdk install
 geode sdk install-binaries
@@ -39,6 +38,5 @@ Cube, ball, UFO, robot, spider and swing only check "now": a tap, then holding, 
 With Fast Look-ahead on (the default), the hidden player is saved with `PlayerObject::saveToCheckpoint` on every simulated tick and restored with `loadFromCheckpoint`, so candidates and follow-ups start from their own tick. Each state (tick, position, y velocity, mode, ground/buffer flags, button, orbs used) is hashed; a path that reaches a state already searched reuses its result instead of simulating on. Follow-ups that die no later are dropped, the rest are searched best first with backtracking until one survives or time runs out. Debug Log replays each fast result without snapshots and warns on a mismatch.
 
 ## Notes and limitations
-- On Mac keyboards F8 is a media key by default, so press **fn+F8**, or rebind the hotkey in the mod settings.
 - **Not compiled or tested in-game yet.** Function signatures were checked against the Geode v6.1.0 headers and the 2.2091 bindings, but run the CI build and test on a few levels first.
 - The mod changes when your inputs reach the game. Treat it as a practice and learning tool, and turn it off for runs you plan to submit or show as legit.
