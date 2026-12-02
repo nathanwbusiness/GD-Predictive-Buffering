@@ -8,6 +8,8 @@ When you press or let go of jump, the game doesn't see the change right away. Th
 1. **No later tick gives you clearly more room.** "Room" is how long you'd last after the input if you did nothing else except press the orbs you pass (at any timing, including a fresh press on a black orb right after a yellow one). If waiting a few ticks gives you much more room than the time spent waiting, it waits. "Much more" means more than the **Reaction Time** setting.
 2. **You can still be saved after it.** Some follow-up input at least Reaction Time later, or a press on an orb at any point in its timing, keeps you alive.
 
+**Orbs are different**: a press that uses an orb can't be taken back, so it only goes through on the orb's best timing. An early click on an orb that needs a late hit waits for the late timing, and a click on an orb you should skip waits for the next orb if that's within the window.
+
 If no tick in the window is clear, it uses the tick that survives longest.
 
 - **Early click into a tight gap**: clicking now would put you into the wall a few ticks later, while the right tick threads the gap with lots of room, so it waits for that tick.

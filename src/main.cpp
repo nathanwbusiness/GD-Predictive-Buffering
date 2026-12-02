@@ -112,6 +112,9 @@ namespace sim {
     PlayerObject* source = nullptr; // the real player being simulated
     std::vector<GameObject*> used;
 
+    int curTick = 0;                // tick being simulated
+    std::vector<int> ringUses;      // ticks on which the hidden player used an orb
+
     void destroy() {
         if (player) { player->removeFromParent(); player->release(); }
         if (holder) holder->release();
@@ -174,6 +177,8 @@ namespace sim {
         source = real;
         used.clear();
         orbTicks.clear();
+        ringUses.clear();
+        curTick = 0;
 
         bool held = false;
         if (startHeld) { player->pushButton(PlayerButton::Jump); held = true; }
@@ -184,6 +189,7 @@ namespace sim {
 
         int result = kSurvived;
         for (int t = 0; t < horizon; ++t) {
+            curTick = t;
             bool want = sched[t] != 0;
             if (want != held) {
                 if (want) player->pushButton(PlayerButton::Jump);
@@ -279,14 +285,17 @@ namespace {
         PlayerObject* other;   // second player when one button moves both
         bool startHeld;
         std::vector<int> orbs; // orb-contact ticks seen by the last survival() call
+        int firstRing = INT_MAX; // first tick an orb was used in the last survival() call
 
         // Worst survival of the players this button controls.
         int survival(sim::Schedule const& sc) {
             int s = sim::run(gl, p, startHeld, sc);
             orbs = sim::orbTicks;
+            firstRing = sim::ringUses.empty() ? INT_MAX : sim::ringUses.front();
             if (other && !other->m_isDead) {
                 s = std::min(s, sim::run(gl, other, startHeld, sc));
                 orbs.insert(orbs.end(), sim::orbTicks.begin(), sim::orbTicks.end());
+                if (!sim::ringUses.empty()) firstRing = std::min(firstRing, sim::ringUses.front());
             }
             return s;
         }
@@ -317,17 +326,33 @@ namespace {
         return out;
     }
 
+    struct Outcome {
+        int death = kSurvived;     // tick of death, or kSurvived
+        int presses = 0;           // follow-up inputs the search needed
+        int firstRing = INT_MAX;   // first orb use without follow-ups
+    };
+
+    // Better outcome: survives, then needs fewer follow-ups, then lives longer.
+    bool beats(Outcome const& a, Outcome const& b) {
+        bool as = a.death == kSurvived, bs = b.death == kSurvived;
+        if (as != bs) return as;
+        if (as) return a.presses < b.presses;
+        return a.death > b.death;
+    }
+
     // "Can you still be saved?" Sends the change on tick d, then lets a
     // follow-up player react: whenever the run dies, try one more input and
     // keep the one that lives longest, then repeat. Follow-ups are a press or
     // release at least `reaction` ticks after the previous input, or a press
     // on an orb at any timing (a fresh press if you're holding into it, e.g. a
     // black orb right after a yellow one). With `orbsOnly`, only orb presses
-    // are tried. Returns kSurvived if you can be saved.
-    int salvage(Ctx& ctx, int d, bool target, int horizon, int reaction, bool orbsOnly) {
+    // are tried.
+    Outcome salvage(Ctx& ctx, int d, bool target, int horizon, int reaction, bool orbsOnly) {
         sim::Schedule sched(d + horizon, ctx.startHeld);
         holdFrom(sched, d, target);
+        Outcome out;
         int s = ctx.survival(sched);
+        out.firstRing = ctx.firstRing;
         std::vector<int> orbs = ctx.orbs;
         int last = d;
         int maxRepairs = orbsOnly ? kMaxOrbRepairs : kMaxRepairs;
@@ -366,22 +391,30 @@ namespace {
             orbs = std::move(bestOrbs);
             last = bestK;
             s = best;
+            ++out.presses;
         }
-        return s;
+        out.death = s;
+        return out;
     }
 
-    // Picks the delay (in ticks) for a press/release. For each tick in the
-    // buffer window it measures your room: how long you'd last after the
-    // change with no other input except orb presses (an orb press can always
-    // be timed), capped at the survival check. The change is sent on the
-    // earliest tick that is clear:
-    //   - no later tick gives clearly more room (more than the ticks waited
-    //     plus the reaction time), so an early click into a tight gap waits
-    //     for the tick that threads it, while in open space it goes through;
-    //   - you can still be saved after it (see salvage).
-    // If no tick is clear, the one that survives longest is used.
+    // Picks the delay (in ticks) for a press/release.
+    //
+    // For each tick in the buffer window it simulates sending the change on
+    // that tick with no follow-up input except orb presses (an orb press can
+    // always be timed). Then, from the earliest tick on:
+    //
+    // - If the change uses an orb right away (before you could react), there
+    //   are no take-backs, so only its best timing counts: it is used only if
+    //   no later tick beats it (survives, with fewer follow-up presses, or
+    //   lives longer). An early or wrong-orb click waits for the right one.
+    // - Otherwise it is used once it is clear: no later tick gives clearly
+    //   more room (time until you'd hit something, beyond the ticks waited
+    //   plus the reaction time), and you can still be saved after it. An
+    //   early click into a tight gap waits; in open space it goes through.
+    //
+    // If no tick qualifies, the best outcome is used.
     // `other` is the second player when one button controls both (dual mode
-    // without 2-player): then the worse of the two survivals counts.
+    // without 2-player): then the worse of the two counts.
     int bestDelay(GJBaseGameLayer* gl, PlayerObject* p, PlayerObject* other,
                   PlayerBuffer const& b, bool target) {
         int window = windowTicks();
@@ -390,42 +423,52 @@ namespace {
         sim::stepsUsed = 0;
         Ctx ctx{gl, p, other, b.gdHeld, {}};
 
-        // Survival per candidate tick with only orb presses as follow-ups,
-        // measured as needed.
-        std::vector<int> death;
+        // Outcome per candidate tick (orb presses only as follow-ups), measured as needed.
+        std::vector<Outcome> res;
         int limit = window; // last usable candidate tick
         auto known = [&](int d) {
-            while (d <= limit && static_cast<int>(death.size()) <= d) {
-                int e = static_cast<int>(death.size());
-                int s = (e > 0 && sim::stepsUsed >= kStepBudget * 2 / 3)
-                    ? -1 : salvage(ctx, e, target, horizon, reaction, true);
-                if (s != kSurvived && s < e) { limit = e - 1; break; } // out of budget, or dies before it would be sent
-                death.push_back(s);
+            while (d <= limit && static_cast<int>(res.size()) <= d) {
+                int e = static_cast<int>(res.size());
+                if (e > 0 && sim::stepsUsed >= kStepBudget * 2 / 3) { limit = e - 1; break; }
+                Outcome o = salvage(ctx, e, target, horizon, reaction, true);
+                if (o.death != kSurvived && o.death < e) { limit = e - 1; break; } // dies before it would be sent
+                res.push_back(o);
             }
             return d <= limit;
         };
-        auto room = [&](int d) { return death[d] == kSurvived ? horizon : death[d] - d; };
+        auto room = [&](int d) { return res[d].death == kSurvived ? horizon : res[d].death - d; };
+        auto savable = [&](int d) {
+            if (res[d].death == kSurvived) return true;
+            if (sim::stepsUsed >= kStepBudget) return false;
+            return salvage(ctx, d, target, horizon, reaction, false).death == kSurvived;
+        };
 
         int bestD = -1;
+        bool orb = false;
         for (int d = 0; bestD < 0 && known(d); ++d) {
-            if (death[d] == kSurvived) { bestD = d; break; } // full room, and orb presses alone save you
             bool better = false;
+            if (res[d].firstRing < d + reaction) {
+                for (int e = d + 1; !better && known(e); ++e) better = beats(res[e], res[d]);
+                if (!better && savable(d)) { bestD = d; orb = true; }
+                continue;
+            }
+            if (res[d].death == kSurvived) { bestD = d; break; } // full room, and orb presses alone save you
             for (int e = d + 1; !better && known(e); ++e)
                 better = room(e) - room(d) > (e - d) + reaction;
-            if (better) continue;
-            if (sim::stepsUsed >= kStepBudget) break;
-            if (salvage(ctx, d, target, horizon, reaction, false) == kSurvived) bestD = d;
+            if (!better && savable(d)) bestD = d;
         }
         bool clear = bestD >= 0;
         if (!clear) {
             bestD = 0;
-            for (int d = 1; d < static_cast<int>(death.size()); ++d) if (death[d] > death[bestD]) bestD = d;
+            for (int d = 1; d < static_cast<int>(res.size()); ++d) if (beats(res[d], res[bestD])) bestD = d;
         }
 
         if (debugLog() && (bestD > 0 || !clear)) {
-            log::info("PIB: {} sent {} tick(s) late ({}; now: {}, room {}; sent: {}, room {}; {} steps)",
-                target ? "press" : "release", bestD, clear ? "clear" : "no clear tick, longest survival",
-                fmtSurv(death[0]), room(0), fmtSurv(death[bestD]), room(bestD), sim::stepsUsed);
+            log::info("PIB: {} sent {} tick(s) late ({}{}; now: {}, room {}; sent: {}, room {}, {} follow-up press(es); {} steps)",
+                target ? "press" : "release", bestD,
+                clear ? "clear" : "no clear tick, best outcome", orb ? ", orb timing" : "",
+                fmtSurv(res[0].death), room(0), fmtSurv(res[bestD].death), room(bestD),
+                res[bestD].presses, sim::stepsUsed);
         }
         return bestD;
     }
@@ -436,6 +479,8 @@ namespace {
     void activatedByPlayer(PlayerObject* p) {                                    \
         if (sim::isSim(p)) {                                                     \
             if (!sim::wasUsed(this)) sim::used.push_back(this);                  \
+            if (typeinfo_cast<RingObject*>(static_cast<GameObject*>(this)))      \
+                sim::ringUses.push_back(sim::curTick);                           \
             return;                                                              \
         }                                                                        \
         Class::activatedByPlayer(p);                                             \
@@ -603,6 +648,12 @@ class $modify(PIBPlayer, PlayerObject) {
             sim::stepDt = dt;
         }
         PlayerObject::update(dt);
+    }
+
+    // Note when the hidden player jumps off an orb (see bestDelay).
+    void ringJump(RingObject* ring, bool skipCheck) {
+        if (sim::isSim(this)) sim::ringUses.push_back(sim::curTick);
+        PlayerObject::ringJump(ring, skipCheck);
     }
 
     // The circle a player bursts when using an orb: never for the hidden one.
