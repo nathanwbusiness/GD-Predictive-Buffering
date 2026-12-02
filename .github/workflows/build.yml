@@ -43,6 +43,7 @@ jobs:
           grep -n -i "activ" "$f" || true
           g=$(find . -path '*binding/GJBaseGameLayer.hpp' | head -1)
           grep -n "collisionCheckObjects\|destroyPlayer" "$g" || true
+          for c in EffectGameObject RingObject; do h=$(find . -path "*binding/$c.hpp" | head -1); echo "== $h"; grep -n -i "activ\|^class" "$h" || true; done
 
   package:
     name: Package

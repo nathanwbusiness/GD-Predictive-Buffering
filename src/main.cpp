@@ -32,15 +32,14 @@
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
+#include <Geode/modify/GameObject.hpp>
+#include <Geode/modify/EffectGameObject.hpp>
+#include <Geode/modify/RingObject.hpp>
 
 #include <climits>
 #include <cmath>
 
 using namespace geode::prelude;
-
-// GameObject fields that mark an orb/pad as already used by player 1 / 2.
-#define PIB_USED_1 m_activatedByPlayer1
-#define PIB_USED_2 m_activatedByPlayer2
 
 namespace {
     constexpr int kJumpButton = 1; // PlayerButton::Jump (2/3 are platformer left/right)
@@ -164,11 +163,10 @@ namespace sim {
     float stepDt = 0.25f;           // overwritten with the game's real step size
     int stepsUsed = 0;
 
-    // Orbs/pads the hidden player touched (their "used" state is restored).
-    struct Saved { GameObject* obj; bool a; bool b; };
-    std::vector<Saved> saved;
-    bool& usedFlag1(GameObject* o) { return o->PIB_USED_1; }
-    bool& usedFlag2(GameObject* o) { return o->PIB_USED_2; }
+    // Orbs/pads the hidden player used. They are tracked here instead of on
+    // the objects, so the real player can still use them.
+    PlayerObject* source = nullptr; // the real player being simulated
+    std::vector<GameObject*> used;
 
     void destroy() {
         if (player) { player->removeFromParent(); player->release(); }
@@ -191,11 +189,9 @@ namespace sim {
         return true;
     }
 
-    // Remember an orb/pad's "already used" flags so the hidden player can't
-    // use it up for the real one.
-    void save(GameObject* o) {
-        for (auto& s : saved) if (s.obj == o) return;
-        saved.push_back({o, usedFlag1(o), usedFlag2(o)});
+    bool isSim(PlayerObject* p) { return running && p && p == player; }
+    bool wasUsed(GameObject* o) {
+        return std::find(used.begin(), used.end(), o) != used.end();
     }
 
     void copyState(PlayerObject* real) {
@@ -231,7 +227,8 @@ namespace sim {
         copyState(real);
 
         running = true; died = false; unknown = false;
-        saved.clear();
+        source = real;
+        used.clear();
 
         bool held = false;
         if (plan.startHeld) { player->pushButton(PlayerButton::Jump); held = true; }
@@ -260,16 +257,13 @@ namespace sim {
         }
         if (held) player->releaseButton(PlayerButton::Jump);
 
-        for (auto& s : saved) {
-            usedFlag1(s.obj) = s.a;
-            usedFlag2(s.obj) = s.b;
-        }
-        saved.clear();
+        used.clear();
+        source = nullptr;
         running = false;
         return result;
     }
 
-    enum class Kind { Ignore, Keep, KeepSave, Stop };
+    enum class Kind { Ignore, Keep, Stop };
 
     Kind classify(GameObject* o) {
         switch (o->m_objectType) {
@@ -295,7 +289,7 @@ namespace sim {
             case GameObjectType::DashRing:
             case GameObjectType::GravityDashRing:
             case GameObjectType::SpiderOrb:
-                return Kind::KeepSave;
+                return Kind::Keep;
 
             case GameObjectType::InverseGravityPortal:
             case GameObjectType::NormalGravityPortal:
@@ -388,6 +382,27 @@ namespace {
         return c;
     }
 }
+
+// ---- orbs/pads used by the hidden player don't count for the real one ---------
+#define PIB_ACTIVATION_HOOKS(Class)                                              \
+    void activatedByPlayer(PlayerObject* p) {                                    \
+        if (sim::isSim(p)) {                                                     \
+            if (!sim::wasUsed(this)) sim::used.push_back(this);                  \
+            return;                                                              \
+        }                                                                        \
+        Class::activatedByPlayer(p);                                             \
+    }                                                                            \
+    bool hasBeenActivatedByPlayer(PlayerObject* p) {                             \
+        if (sim::isSim(p)) {                                                     \
+            return sim::wasUsed(this) ||                                         \
+                (sim::source && Class::hasBeenActivatedByPlayer(sim::source));   \
+        }                                                                        \
+        return Class::hasBeenActivatedByPlayer(p);                               \
+    }
+
+class $modify(PIBGameObject, GameObject) { PIB_ACTIVATION_HOOKS(GameObject) };
+class $modify(PIBEffectObject, EffectGameObject) { PIB_ACTIVATION_HOOKS(EffectGameObject) };
+class $modify(PIBRingObject, RingObject) { PIB_ACTIVATION_HOOKS(RingObject) };
 
 class $modify(PIBGameLayer, GJBaseGameLayer) {
     PlayerObject* playerFor(int idx) {
@@ -490,7 +505,6 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             if (!o) continue;
             switch (sim::classify(o)) {
                 case sim::Kind::Keep: keep.push_back(o); break;
-                case sim::Kind::KeepSave: sim::save(o); keep.push_back(o); break;
                 case sim::Kind::Stop:
                     if (rect.intersectsRect(o->getObjectRect())) sim::unknown = true;
                     break;
