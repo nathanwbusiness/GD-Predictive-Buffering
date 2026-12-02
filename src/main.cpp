@@ -107,6 +107,8 @@ namespace {
         int serial = -1;
         std::unordered_map<int, ccColor4F> color;
         std::unordered_map<int, CCPoint> pos;
+        std::unordered_map<int, int> room;       // green ticks: how long the input there lasts on its own
+        std::unordered_set<int> blueChecked;
     };
     GraphCache g_graph;
 
@@ -137,6 +139,7 @@ namespace {
         int lastLog = 0;
     };
     Stats g_stats;
+    int g_realDeathLogs = 0;
     int g_updatesSinceCmd = 0;
     float g_lastDt = 0.f;
     int g_resetTick = -1000;
@@ -207,10 +210,15 @@ namespace {
 
     // Debug log: what killed the hidden player on its last traced run.
     std::string deathInfo() {
-        if (!sim::killer) return "";
+        if (!sim::killer) {
+            if (!*sim::deathHow) return "";
+            return fmt::format(" (hidden player: {} at {:.0f},{:.0f})", sim::deathHow, sim::deathPos.x, sim::deathPos.y);
+        }
         auto* o = sim::killer;
-        return fmt::format(" (hidden player hit object {} type {} at {:.0f},{:.0f}; it was at {:.0f},{:.0f})",
-            o->m_objectID, static_cast<int>(o->m_objectType), o->getPositionX(), o->getPositionY(),
+        std::string how = *sim::deathHow ? sim::deathHow
+            : o->m_objectType == GameObjectType::Solid ? "wall or block side" : "spike or hazard";
+        return fmt::format(" (hidden player hit object {} type {}, {}, at {:.0f},{:.0f}; it was at {:.0f},{:.0f})",
+            o->m_objectID, static_cast<int>(o->m_objectType), how, o->getPositionX(), o->getPositionY(),
             sim::deathPos.x, sim::deathPos.y);
     }
     char const* modeName(PlayerObject* p) {
@@ -238,10 +246,10 @@ namespace {
     // block) heading the same way. Each route includes the follow-ups it
     // needs, so "click now, let go quickly, press again" can match "click
     // later".
-    bool sameRoute(look::Engine& e, int a, int b, bool target) {
+    bool sameRoute(look::Engine& e, int a, int b, bool target, bool ownClock = true) {
         constexpr int kMeetTicks = 60;
         constexpr float kMeetY = 10.f;
-        sim::startClock(3000, 4000);
+        if (ownClock) sim::startClock(3000, 4000);
         std::vector<std::pair<int, int>> actsA, actsB;
         if (e.plan(a, target, actsA) != Res::Yes) return false;
         e.plan(b, target, actsB);
@@ -760,9 +768,11 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         for (auto const& [k, n] : st.steps) steps += fmt::format(" [{}: {}]", k, n);
         log::info("PIB stats: {} predictions; matched 10 ticks: as-is {}, without reloading {}, no re-press {}; "
             "off on the first tick: {}, {}, {}; node position differs from physics position {}/{}; "
-            "player updates per tick:{}",
+            "player updates per tick:{}; hidden player wall/block deaths: {}",
             st.predictions, st.matched[0], st.matched[1], st.matched[2],
-            st.offAt1[0], st.offAt1[1], st.offAt1[2], st.interp, st.interpChecks, steps);
+            st.offAt1[0], st.offAt1[1], st.offAt1[2], st.interp, st.interpChecks, steps,
+            sim::wallDeaths);
+        sim::wallDeaths = 0;
         st = Stats{};
         st.lastLog = g_tick;
     }
@@ -771,7 +781,9 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     // One dot per tick in the buffer window, along your upcoming path: green
     // where your next input (a press, or a release if you're holding) would
     // let you survive, brighter for longer; red where it wouldn't; yellow
-    // where a click would change nothing (in the air, no orb); grey
+    // where a click would change nothing (in the air, no orb); blue where it
+    // survives only with a quick extra input and a later tick takes the same
+    // route with one input; grey
     // while not checked yet. Each frame checks only new ticks (3 ms at most)
     // and keeps the rest, so the dots fill in within a few frames.
     void drawDebugGraph() {
@@ -800,6 +812,8 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         if (gc.layer != this || gc.serial != g_inputSerial) {
             gc.color.clear();
             gc.pos.clear();
+            gc.room.clear();
+            gc.blueChecked.clear();
             gc.layer = this;
             gc.serial = g_inputSerial;
         }
@@ -813,9 +827,13 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 if (it != gc.pos.end() && ccpDistance(it->second, e.basePos[0]) > 0.5f) {
                     gc.color.clear();
                     gc.pos.clear();
+                    gc.room.clear();
+                    gc.blueChecked.clear();
                 }
                 std::erase_if(gc.color, [](auto const& kv) { return kv.first < g_tick; });
                 std::erase_if(gc.pos, [](auto const& kv) { return kv.first < g_tick; });
+                std::erase_if(gc.room, [](auto const& kv) { return kv.first < g_tick; });
+                std::erase_if(gc.blueChecked, [](int t) { return t < g_tick; });
                 int n = std::min(e.baseEnd, static_cast<int>(e.basePos.size()) - 1);
                 std::vector<CCPoint> plain; // your path with no input, for the yellow check
                 bool needPlain = false;
@@ -835,9 +853,34 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                         float f = room == kSurvived ? 1.f
                             : std::clamp(static_cast<float>(room) / e.horizon, 0.f, 1.f);
                         gc.color[abs] = {0.1f, 0.35f + 0.65f * f, 0.15f, 0.9f};
+                        gc.room[abs] = room;
                     } else if (r == Res::No) {
                         gc.color[abs] = {1.f, 0.15f, 0.15f, 0.9f};
                     }
+                }
+                // Blue: an input here survives, but only with more inputs
+                // soon after, and a later tick in the window gets past that
+                // spot on its own and ends up on the same route. The mod holds
+                // an input made here until that later tick (same rule as
+                // when you really click, see decideWave).
+                bool waveRule = target ? (p->m_isDart && !onDashOrb(p)) : releaseMatters(p);
+                for (int d = 0; waveRule && d <= n; ++d) {
+                    int abs = g_tick + d;
+                    auto ra = gc.room.find(abs);
+                    if (ra == gc.room.end() || ra->second == kSurvived || gc.blueChecked.count(abs)) continue;
+                    if (sim::overBudget()) break;
+                    int endA = d + ra->second;
+                    int best = -1, bestEnd = 0;
+                    for (int d2 = d + 1; d2 <= std::min(n, d + window); ++d2) {
+                        auto rb = gc.room.find(g_tick + d2);
+                        if (rb == gc.room.end()) continue;
+                        int en = rb->second == kSurvived ? INT_MAX : d2 + rb->second;
+                        if (en > endA + (d2 - d) + 1 && (best < 0 || en > bestEnd)) { best = d2; bestEnd = en; }
+                    }
+                    bool blue = best >= 0 && sameRoute(e, d, best, target, false);
+                    if (sim::timedOut) break;
+                    gc.blueChecked.insert(abs);
+                    if (blue) gc.color[abs] = {0.2f, 0.55f, 1.f, 1.f};
                 }
                 for (int d = 0; d <= n; ++d) {
                     auto c = gc.color.find(g_tick + d);
@@ -926,6 +969,20 @@ class $modify(PIBPlayer, PlayerObject) {
         PlayerObject::update(dt);
     }
 
+    // In case the game destroys the hidden player directly.
+    void playerDestroyed(bool noEffects) {
+        if (sim::running && this == sim::player) {
+            if (!sim::died) {
+                sim::killer = m_collidedObject;
+                sim::deathPos = getPosition();
+                sim::deathHow = "destroyed directly";
+            }
+            sim::died = true;
+            return;
+        }
+        PlayerObject::playerDestroyed(noEffects);
+    }
+
     // Debug log: when the game really applies your input to you.
     void noteApplied(PlayerButton button, bool press) {
         if (sim::running || sim::isSim(this) || button != PlayerButton::Jump) return;
@@ -991,9 +1048,17 @@ namespace {
 class $modify(PIBPlayLayer, PlayLayer) {
     void destroyPlayer(PlayerObject* player, GameObject* object) {
         if (sim::running && player == sim::player) {
-            if (!sim::died) { sim::killer = object; sim::deathPos = player->getPosition(); }
+            if (!sim::died) {
+                sim::killer = object;
+                sim::deathPos = player->getPosition();
+                sim::deathHow = "";
+            }
             sim::died = true;
             return;
+        }
+        if (debugGraph() && !sim::running && player == m_player1 && g_realDeathLogs++ < 100) {
+            log::info("PIB real death: object {} type {}", object ? object->m_objectID : -1,
+                object ? static_cast<int>(object->m_objectType) : -1);
         }
         PlayLayer::destroyPlayer(player, object);
     }
@@ -1015,7 +1080,7 @@ class $modify(PIBPlayLayer, PlayLayer) {
 class $modify(PIBEditorLayer, LevelEditorLayer) {
     void playerTookDamage(PlayerObject* player) {
         if (sim::running && player == sim::player) {
-            if (!sim::died) { sim::killer = nullptr; sim::deathPos = player->getPosition(); }
+            if (!sim::died) { sim::killer = nullptr; sim::deathHow = "spike or hazard (editor)"; sim::deathPos = player->getPosition(); }
             sim::died = true;
             return;
         }

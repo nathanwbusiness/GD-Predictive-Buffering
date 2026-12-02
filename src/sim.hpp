@@ -44,6 +44,9 @@ namespace sim {
     inline GameObject* killer = nullptr;
     inline CCPoint deathPos{};
     inline std::vector<int> ringUses;  // ticks the hidden player jumped off an orb
+    // How the hidden player died (debug log).
+    inline char const* deathHow = "";
+    inline int wallDeaths = 0;             // debug stats
 
     // While tracing a route: solids and hazards near the hidden player.
     inline bool collect = false;
@@ -260,7 +263,15 @@ namespace look {
 
     inline void load(Snap const& s) {
         auto* p = sim::player;
+        // In the editor the game has no PlayLayer, and loading a checkpoint
+        // in any mode but cube reads it (crash, v2.1.7). Lend it the editor
+        // for this call: it only uses the shared game-layer parts.
+        auto* gm = GameManager::get();
+        bool lend = gm && !gm->m_playLayer && sim::owner;
+        if (lend) gm->m_playLayer = reinterpret_cast<PlayLayer*>(sim::owner);
         p->loadFromCheckpoint(s.cp);
+        if (lend) gm->m_playLayer = nullptr;
+        p->m_maybeIsColliding = false;
         p->m_isDead = false;
         // A checkpoint doesn't keep that the button is held (the wave went
         // down after every load), so press it again, with no orbs in reach,
@@ -297,8 +308,20 @@ namespace look {
     inline St step(bool want, int t) {
         sim::curTick = t;
         setButton(want);
+        sim::player->m_maybeIsColliding = false;
         sim::player->update(sim::stepDt);
         sim::owner->checkCollisions(sim::player, sim::stepDt, false);
+        // The hidden player isn't a PlayLayer player, so when it hits a wall,
+        // a block's side or gets squeezed, the game doesn't destroy it: it
+        // only sets this flag (the editor's "took damage" flash). v2.1.6 and
+        // earlier never read it, so the hidden player flew through walls.
+        if (!sim::died && sim::player->m_maybeIsColliding) {
+            sim::died = true;
+            sim::killer = sim::player->m_collidedObject;
+            sim::deathHow = "wall, block side or squeeze";
+            sim::deathPos = sim::player->getPosition();
+            ++sim::wallDeaths;
+        }
         ++sim::steps;
         if ((sim::steps & 7) == 0 && sim::Clock::now() > sim::hardDeadline) {
             sim::timedOut = true;
@@ -702,6 +725,7 @@ namespace look {
             setButton(target);
             sim::collect = true;
             sim::killer = nullptr;
+            sim::deathHow = "";
             for (int u = d; u < len; ++u) {
                 tr.pos.push_back(sim::player->getPosition());
                 tr.phys.push_back(sim::player->m_position);
