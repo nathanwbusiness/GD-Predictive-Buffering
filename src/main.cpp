@@ -10,18 +10,20 @@
 //   first tick where you can be. If no tick in the buffer window works, it
 //   goes through as normal.
 //
-// Wave (presses and releases), robot and ship (releases):
+// Wave (presses and releases), robot and ship (releases), and releases in
+// any mode while dashing:
 //   For each tick in the buffer window the mod works out how long you'd
 //   survive if the input landed there ("the graph").
 //   - The input kills you: it waits for the tick that survives longest.
-//   - It's fine and leaves you time to react: it goes through. Your route.
-//   - It only survives with a quick correction right after, a later tick
-//     survives longer, and that later tick goes through the same opening
-//     (no block or spike between the two paths): it waits for that tick.
-//     If the later tick takes a different route, yours wins.
+//   - A later tick gets past the spot where the input now would crash,
+//     through the same opening (no block or spike between the two paths):
+//     it waits for that tick. Waiting only to hit the same thing later
+//     doesn't count, so in open space and straight sections you're free.
+//   - Otherwise it goes through. Your route.
 //
-// Robot, ship, wave while you hold: if letting go is the only way to survive,
-// the mod lets go for you on the latest tick that still works. It never
+// Robot, ship, wave (and dashes) while you hold: if letting go is the only
+// way to survive and letting go now clearly survives, the mod lets go for you
+// on the latest tick that still works. It never
 // presses for you; press again yourself to go back up.
 //
 // Hooks (GD 2.2091, Geode 6.1.0):
@@ -54,9 +56,6 @@ namespace {
     constexpr int kWhyTag = 0x50494202;
     constexpr int kJumpButton = 1;    // PlayerButton::Jump
     constexpr double kTickMs = 1000.0 / 240.0;
-    // "Time to react": an input that leaves you less than this before you
-    // must correct it doesn't leave you time to react (100 ms).
-    constexpr int kReactTicks = 24;
 
     // Look-ahead time limits, so inputs never cause lag spikes.
     constexpr long long kDecideSoftUs = 5000, kDecideHardUs = 9000;   // per input
@@ -109,6 +108,19 @@ namespace {
         std::unordered_map<int, CCPoint> pos;
     };
     GraphCache g_graph;
+
+    // Debug log self-check: the hidden player's path for "you change
+    // nothing", compared tick by tick with what really happens to you.
+    struct Prediction {
+        GJBaseGameLayer* layer = nullptr;
+        int serial = -1;
+        int start = 0;
+        std::vector<CCPoint> pos;
+        int death = INT_MAX;
+        std::string killer;
+        bool done = false;
+    };
+    Prediction g_pred;
     long long g_frameUsedUs = 0; // re-check look-ahead spent this frame
     std::string g_lastWhy;       // debug: the last decision
 
@@ -121,6 +133,41 @@ namespace {
     }
 
     bool cubeLike(PlayerObject* p) { return !p->m_isShip && !p->m_isDart && !p->m_isRobot; }
+
+    // How far ahead counts as "you survive". Wave needs constant corrections,
+    // so it only looks a short way ahead; a cube jump needs the whole jump
+    // and landing.
+    int horizonFor(PlayerObject* p) {
+        if (p->m_isDart) return 72;   // 0.3 s
+        if (p->m_isShip) return 96;   // 0.4 s
+        return 120;                   // 0.5 s
+    }
+
+    // A press that lands on a dash orb (it then needs release timing too).
+    bool onDashOrb(PlayerObject* p) {
+        auto* arr = p->m_touchingRings;
+        if (!arr) return false;
+        for (unsigned i = 0; i < arr->count(); ++i) {
+            auto* o = typeinfo_cast<GameObject*>(arr->objectAtIndex(i));
+            if (!o) continue;
+            if (o->m_objectType == GameObjectType::DashRing || o->m_objectType == GameObjectType::GravityDashRing)
+                return true;
+        }
+        return false;
+    }
+
+    // Releases matter (wave timing and rescue): wave, robot, ship, and any
+    // mode while dashing.
+    bool releaseMatters(PlayerObject* p) { return !cubeLike(p) || p->m_isDashing; }
+
+    // Debug log: what killed the hidden player on its last traced run.
+    std::string deathInfo() {
+        if (!sim::killer) return "";
+        auto* o = sim::killer;
+        return fmt::format(" (hidden player hit object {} type {} at {:.0f},{:.0f}; it was at {:.0f},{:.0f})",
+            o->m_objectID, static_cast<int>(o->m_objectType), o->getPositionX(), o->getPositionY(),
+            sim::deathPos.x, sim::deathPos.y);
+    }
     char const* modeName(PlayerObject* p) {
         if (p->m_isShip) return "ship";
         if (p->m_isBird) return "UFO";
@@ -145,7 +192,7 @@ namespace {
     // between their paths while both are alive: they pass the same
     // obstacles on the same side.
     bool sameRoute(look::Engine& e, int a, int b, bool target) {
-        int len = std::min(look::kHorizon, e.end);
+        int len = b + e.horizon;
         sim::seen.clear();
         look::Trace ta = e.trace(a, target, len);
         look::Trace tb = e.trace(b, target, len);
@@ -274,10 +321,10 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
 
     void decide(int idx, PlayerObject* p, bool target) {
         if (target) {
-            if (p->m_isDart) return decideWave(idx, p, true);
+            if (p->m_isDart && !onDashOrb(p)) return decideWave(idx, p, true);
             return decideCube(idx, p);
         }
-        if (cubeLike(p)) return send(idx, false); // never holds longer than you here
+        if (!releaseMatters(p)) return send(idx, false); // never holds longer than you here
         decideWave(idx, p, false);
     }
 
@@ -286,7 +333,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         auto& b = g_buf[idx];
         int window = windowTicks();
         sim::startClock(kDecideSoftUs, kDecideHardUs);
-        look::Engine e(this, p, b.gdHeld, window);
+        look::Engine e(this, p, b.gdHeld, window, horizonFor(p));
         if (!e.ok) return send(idx, true);
         bool tap = !b.realHeld;
         int maxD = std::min(window, e.baseEnd);
@@ -323,7 +370,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         sim::startClock(left, left + 2000);
         Res r;
         {
-            look::Engine e(this, p, b.gdHeld, 0);
+            look::Engine e(this, p, b.gdHeld, 0, horizonFor(p));
             r = e.ok ? e.savable(0, b.target, !b.realHeld) : Res::Yes;
         }
         g_frameUsedUs += sim::elapsedUs();
@@ -339,7 +386,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         char const* what = target ? "press" : "release";
         int window = windowTicks();
         sim::startClock(kDecideSoftUs, kDecideHardUs);
-        look::Engine e(this, p, b.gdHeld, window);
+        look::Engine e(this, p, b.gdHeld, window, horizonFor(p));
         if (!e.ok) return send(idx, target);
 
         int room0 = e.room(0, target);
@@ -348,9 +395,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             note(fmt::format("{} {} sent now (look-ahead ran out of time)", modeName(p), what));
             return send(idx, target);
         }
-        if (s0 == Res::Yes && (room0 == kSurvived || room0 >= kReactTicks)) {
-            return send(idx, target); // fine, with time to react: your timing
-        }
+        if (s0 == Res::Yes && room0 == kSurvived) return send(idx, target); // nothing ahead: your timing
 
         // The graph: when you'd die (absolute tick) for each input tick.
         auto endOf = [&](int d, int room) { return room == kSurvived ? INT_MAX : d + room; };
@@ -363,9 +408,13 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             int r = e.room(d, target);
             if (r < 0) break;
             int en = endOf(d, r);
-            // Saving you from death: any later tick may do. Otherwise only
-            // ticks that survive longer than now.
-            if (s0 == Res::No || en > end0) cands.push_back({d, en});
+            if (s0 == Res::No) {
+                cands.push_back({d, en}); // saving you from death: any later tick may do
+            } else if (en == INT_MAX || en > end0 + d + 1) {
+                // Gets past the spot where the input now would crash. Waiting
+                // d ticks only to hit the same thing d ticks later doesn't count.
+                cands.push_back({d, en});
+            }
         }
         std::stable_sort(cands.begin(), cands.end(), [](Cand const& a, Cand const& b) { return a.end > b.end; });
         int best = -1;
@@ -375,27 +424,34 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             if (r == Res::Unknown) break;
         }
 
+        std::string why0;
+        if (debugGraph()) {
+            e.trace(0, target, e.horizon);
+            why0 = fmt::format("now: crash after {} ticks{}", room0, deathInfo());
+        }
         if (s0 == Res::No) {
             if (best < 0) {
-                note(fmt::format("{} {} sent now: no tick in the window survives", modeName(p), what));
+                note(fmt::format("{} {} sent now: no tick in the window survives; {}", modeName(p), what, why0));
                 return send(idx, target);
             }
-            note(fmt::format("{} {} held {} tick(s): now would kill you", modeName(p), what, best));
+            note(fmt::format("{} {} held {} tick(s): now would kill you; {}", modeName(p), what, best, why0));
             return hold(idx, target, best, false);
         }
-        // Survives now, but only with a quick correction.
-        if (best < 0) return send(idx, target);
+        if (best < 0) return send(idx, target); // waiting doesn't get you past anything: your timing
         if (!sameRoute(e, 0, best, target)) {
             note(fmt::format("{} {} sent now: waiting {} tick(s) would take a different route (yours wins)",
                 modeName(p), what, best));
             return send(idx, target);
         }
-        note(fmt::format("{} {} held {} tick(s): same opening, survives longer (now: {} ticks of room)",
-            modeName(p), what, best, room0));
+        note(fmt::format("{} {} held {} tick(s): gets past what the early input would hit, same opening; {}",
+            modeName(p), what, best, why0));
         hold(idx, target, best, false);
     }
 
-    // ---- rescue release: robot, ship, wave while you hold --------------------
+    // ---- rescue release: robot, ship, wave (and dashes) while you hold ---------
+    // Only when it's sure: holding on dies, letting go yourself next tick (or
+    // any later tick) can't save you, and letting go now survives the whole
+    // look-ahead with no further input.
     void rescueCheck(int idx, PlayerObject* p) {
         auto& b = g_buf[idx];
         if (g_tick < b.holdOkUntil) return;
@@ -403,26 +459,32 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         if (left <= 0) return;
         sim::startClock(left, left + 2000);
         bool release = false;
+        std::string info;
         {
-            look::Engine e(this, p, true, 1);
+            look::Engine e(this, p, true, 1, horizonFor(p));
             if (e.ok) {
                 int keepRoom = e.room(0, true);
                 if (keepRoom == kSurvived) {
                     b.holdOkUntil = g_tick + 8; // holding is safe for now; look again soon
                 } else if (keepRoom >= 0) {
-                    // Could you still let go yourself next tick (or later) and live?
-                    Res keep = e.has(1) ? e.savable(1, true, false, 0) : Res::No;
-                    if (keep == Res::No) {
-                        Res now = e.savable(0, false);
-                        release = now == Res::Yes;
-                        if (now == Res::No) b.holdOkUntil = g_tick + 4; // nothing helps; don't burn time
+                    int relRoom = e.room(0, false);
+                    if (relRoom == kSurvived) {
+                        Res keep = e.has(1) ? e.savable(1, true, false, 0) : Res::No;
+                        release = keep == Res::No;
+                        if (release && debugGraph()) {
+                            e.trace(0, true, e.horizon);
+                            info = fmt::format("holding crashes after {} ticks{}", keepRoom, deathInfo());
+                        }
+                    } else if (relRoom >= 0) {
+                        b.holdOkUntil = g_tick + 2; // letting go doesn't clearly save you either
                     }
                 }
             }
         }
         g_frameUsedUs += sim::elapsedUs();
         if (release) {
-            note(fmt::format("{}: let go for you (the only way to survive, on the last tick it works)", modeName(p)));
+            note(fmt::format("{}: let go for you (the only way to survive, on the last tick it works); {}",
+                modeName(p), info));
             send(idx, false);
             b.rescued = true;
         }
@@ -477,13 +539,49 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             if (b.rescued) continue; // never presses for you
             // e.g. you let go while a tapped press waited: time the release now
             if (b.realHeld != b.gdHeld) { decide(idx, p, b.realHeld); continue; }
-            if (b.gdHeld && b.realHeld && !cubeLike(p)) rescueCheck(idx, p);
+            if (b.gdHeld && b.realHeld && releaseMatters(p)) rescueCheck(idx, p);
         }
+        if (debugGraph() && applies(m_player1)) predictionCheck(m_player1);
         if (isLastTick) {
             drawDebugGraph();
             g_frameUsedUs = 0; // a new frame starts
         }
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
+    }
+
+    // ---- debug log self-check ------------------------------------------------------
+    void predictionCheck(PlayerObject* p) {
+        auto& pr = g_pred;
+        if (pr.layer == this && pr.serial == g_inputSerial) {
+            if (pr.done) return;
+            int rel = g_tick - pr.start;
+            if (rel < static_cast<int>(pr.pos.size())) {
+                CCPoint real = p->getPosition();
+                if (ccpDistance(pr.pos[rel], real) > 2.f) {
+                    log::warn("PIB check: the hidden player's path left yours {} ticks after your last input "
+                        "(you at {:.1f},{:.1f}, it at {:.1f},{:.1f})", rel, real.x, real.y, pr.pos[rel].x, pr.pos[rel].y);
+                    pr.done = true;
+                }
+            } else if (pr.death != INT_MAX && rel > pr.death) {
+                log::warn("PIB check: the hidden player crashed {} ticks after your last input{}, but you're still alive",
+                    pr.death, pr.killer);
+                pr.done = true;
+            } else {
+                pr.done = true;
+            }
+            return;
+        }
+        sim::startClock(2000, 3000);
+        look::Engine e(this, p, g_buf[0].gdHeld, 0, horizonFor(p));
+        if (!e.ok) return;
+        look::Trace tr = e.trace(0, g_buf[0].gdHeld, e.horizon);
+        pr.layer = this;
+        pr.serial = g_inputSerial;
+        pr.start = g_tick;
+        pr.pos = std::move(tr.pos);
+        pr.death = tr.death;
+        pr.killer = deathInfo();
+        pr.done = false;
     }
 
     // ---- debug graph -------------------------------------------------------------
@@ -523,7 +621,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         }
         sim::startClock(kDebugUs, kDebugUs + 1000);
         {
-            look::Engine e(this, p, b.gdHeld, window);
+            look::Engine e(this, p, b.gdHeld, window, horizonFor(p));
             if (e.ok) {
                 // You left the predicted path (a moving block, a portal...):
                 // start over.
@@ -543,7 +641,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                     Res r = room == kSurvived ? Res::Yes : (room < 0 ? Res::Unknown : e.savable(d, target));
                     if (r == Res::Yes) {
                         float f = room == kSurvived ? 1.f
-                            : std::clamp(static_cast<float>(room) / look::kHorizon, 0.f, 1.f);
+                            : std::clamp(static_cast<float>(room) / e.horizon, 0.f, 1.f);
                         gc.color[abs] = {0.1f, 0.35f + 0.65f * f, 0.15f, 0.9f};
                     } else if (r == Res::No) {
                         gc.color[abs] = {1.f, 0.15f, 0.15f, 0.9f};
@@ -671,6 +769,7 @@ namespace {
 class $modify(PIBPlayLayer, PlayLayer) {
     void destroyPlayer(PlayerObject* player, GameObject* object) {
         if (sim::running && player == sim::player) {
+            if (!sim::died) { sim::killer = object; sim::deathPos = player->getPosition(); }
             sim::died = true;
             return;
         }
@@ -693,6 +792,7 @@ class $modify(PIBPlayLayer, PlayLayer) {
 class $modify(PIBEditorLayer, LevelEditorLayer) {
     void playerTookDamage(PlayerObject* player) {
         if (sim::running && player == sim::player) {
+            if (!sim::died) { sim::killer = nullptr; sim::deathPos = player->getPosition(); }
             sim::died = true;
             return;
         }
