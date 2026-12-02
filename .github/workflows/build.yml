@@ -34,17 +34,6 @@ jobs:
           combine: true
           target: ${{ matrix.config.target }}
 
-      # TEMP: list GameObject activation fields from the generated bindings
-      - name: Inspect bindings
-        if: always() && matrix.config.name == 'Windows'
-        shell: bash
-        run: |
-          f=$(find . -path '*binding/GameObject.hpp' | head -1); echo "$f"
-          grep -n -i "activ" "$f" || true
-          g=$(find . -path '*binding/GJBaseGameLayer.hpp' | head -1)
-          grep -n "collisionCheckObjects\|destroyPlayer" "$g" || true
-          for c in EnhancedGameObject; do h=$(find . -path "*binding/$c.hpp" | head -1); echo "== $h"; grep -n -i "activ\|^class" "$h" || true; done
-
   package:
     name: Package
     runs-on: ubuntu-latest
