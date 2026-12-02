@@ -1,3 +1,6 @@
+# v2.1.9
+- Debug Graph: blue dots (Nathan's request). Blue marks ticks where your input would let you survive, but only with another quick input soon after (for example, click, let go, click again), while a later tick within the window gets past that spot with a single input and ends up on the same route. A click on a blue tick waits for that later tick. This rule already existed for real inputs (v2.1.6), but it couldn't work at walls until v2.1.8, because the early click flew through the wall and looked fine. Wave presses, and releases in wave, robot, ship and while dashing.
+
 # v2.1.8
 - Walls, take two. Reading the game's code showed why the hidden player never died on walls: it isn't a normal level player (it's set up like an editor player so it can't touch your jump stats), and for those the game doesn't destroy the player on a wall, a block's side or a squeeze. It only raises a "took damage" flag, which the mod never read. It reads it now, so walls kill the hidden player exactly where they kill you, with no guessing.
 - v2.1.7's extra steps are gone: the game already runs its after-collision check inside the collision check, so v2.1.7 ran it twice, and its backup "inside a block" check called deaths where you just slide along a block's edge. That made the Debug Graph red almost everywhere in some wave parts.
