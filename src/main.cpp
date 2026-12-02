@@ -198,6 +198,52 @@ class $modify(PIBPlayLayer, PlayLayer) {
     }
 };
 
+// ---- toggle overlay ---------------------------------------------------------
+// Short top-left text, e.g. "PIB: Enabled | 6 ticks (25.0 ms)".
+// Physics ticks are GD's fixed 240 Hz simulation steps, so 1 tick = 4.17 ms.
+// Rendered frames depend on the FPS cap, so they use the game's frame interval.
+namespace {
+    constexpr int kOverlayTag = 0x50494200; // "PIB"
+    constexpr double kTickMs = 1000.0 / 240.0;
+
+    void showToggleOverlay(bool on) {
+        auto* scene = CCDirector::get()->getRunningScene();
+        if (!scene) return;
+        if (auto* old = scene->getChildByTag(kOverlayTag)) old->removeFromParent();
+
+        int frames = windowSize();
+        bool rendered = countRendered();
+        double perFrameMs = rendered
+            ? CCDirector::get()->getAnimationInterval() * 1000.0
+            : kTickMs;
+        double ms = frames * perFrameMs;
+
+        auto text = fmt::format("PIB: {} | {} {} ({}{:.1f} ms)",
+            on ? "Enabled" : "Disabled",
+            frames,
+            rendered ? (frames == 1 ? "frame" : "frames") : (frames == 1 ? "tick" : "ticks"),
+            rendered ? "~" : "",
+            ms);
+
+        auto* label = CCLabelBMFont::create(text.c_str(), "bigFont.fnt");
+        label->setScale(0.45f);
+        label->setAnchorPoint({0.f, 1.f});
+        auto win = CCDirector::get()->getWinSize();
+        label->setPosition({6.f, win.height - 6.f});
+        label->setColor(on ? ccColor3B{120, 255, 120} : ccColor3B{255, 110, 110});
+        label->setTag(kOverlayTag);
+        label->setZOrder(10000);
+        scene->addChild(label);
+
+        label->runAction(CCSequence::create(
+            CCDelayTime::create(1.2f),
+            CCFadeOut::create(0.4f),
+            CCRemoveSelf::create(),
+            nullptr
+        ));
+    }
+}
+
 // ---- hotkey -----------------------------------------------------------------
 $on_mod(Loaded) {
     listenForKeybindSettingPresses("toggle-key", [](Keybind const&, bool down, bool repeat, double) {
@@ -209,11 +255,7 @@ $on_mod(Loaded) {
         if (!now) clearAll();
 
         if (Mod::get()->getSettingValue<bool>("toggle-notification")) {
-            Notification::create(
-                now ? "Input Buffering: ON" : "Input Buffering: OFF",
-                now ? NotificationIcon::Success : NotificationIcon::Info,
-                1.0f
-            )->show();
+            showToggleOverlay(now);
         }
         return true; // consume the key
     });
