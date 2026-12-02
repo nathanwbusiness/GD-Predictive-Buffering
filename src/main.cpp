@@ -259,7 +259,10 @@ namespace {
     // Try sending the press/release on each tick of the buffer window and
     // return the delay (in ticks) that survives longest. Ties go to the
     // earliest tick, so inputs stay responsive when nothing is in danger.
-    int bestDelay(GJBaseGameLayer* gl, PlayerObject* p, PlayerBuffer const& b, bool target) {
+    // `other` is the second player when one button controls both (dual mode
+    // without 2-player): then the worse of the two survivals counts.
+    int bestDelay(GJBaseGameLayer* gl, PlayerObject* p, PlayerObject* other,
+                  PlayerBuffer const& b, bool target) {
         int window = windowTicks();
         int horizon = survivalTicks();
         sim::stepsUsed = 0;
@@ -267,6 +270,9 @@ namespace {
         for (int d = 0; d <= window; ++d) {
             if (d > 0 && sim::stepsUsed >= kStepBudget) break;
             int s = sim::run(gl, p, {b.gdHeld, d, target}, d + horizon);
+            if (other && !other->m_isDead) {
+                s = std::min(s, sim::run(gl, other, {b.gdHeld, d, target}, d + horizon));
+            }
             if (d == 0) now = s;
             if (s != kSurvived && s < d) break; // dies before it would be sent
             if (s > best) { best = s; bestD = d; }
@@ -352,7 +358,10 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
 
     void decide(int idx, PlayerObject* p, bool target) {
         auto& b = g_buf[idx];
-        int d = bestDelay(this, p, b, target);
+        // In dual mode without 2-player, one button moves both players.
+        bool shared = idx == 0 && m_gameState.m_isDualMode &&
+            !(m_levelSettings && m_levelSettings->m_twoPlayerMode);
+        int d = bestDelay(this, p, shared ? m_player2 : nullptr, b, target);
         if (d == 0) {
             setGame(target, idx);
             b.changedThisTick = true;
