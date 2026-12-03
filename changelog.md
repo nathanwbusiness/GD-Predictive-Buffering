@@ -1,3 +1,6 @@
+# v2.1.12
+- Wave: pointless clicks (Nathan's rule). For a click on a tick, the mod now simulates holding it until the tick before it would hit something, then letting go. If that ends up on the same path (same height, same direction, within 0.25 s) as never clicking, the click does nothing lasting, so it isn't sent there: it waits for the first later tick in the window where it does something and you can be saved, or goes through on your timing if there is none. Those ticks are blue on the Debug Graph.
+
 # v2.1.11
 - Wave timing follows Nathan's tight-gap rule, replacing the "same route" check. When your input survives only with more inputs soon after (dark green), the mod looks for the next run of ticks where a single input gets past the spot you'd crash at. If that run is tight (8 ticks or fewer), your input waits for the first tick of it. If it's wide, your timing wins, unless your input would hit a wall within 8 ticks, in which case it waits too. Inputs that get through on their own, and inputs when everything is red, go through as you pressed them. Applies to wave presses, and releases in wave, robot, ship and while dashing (dash orbs too).
 - Debug Graph: blue now marks exactly the ticks where the mod would hold your input under that rule.

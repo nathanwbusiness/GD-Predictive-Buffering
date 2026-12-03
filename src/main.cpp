@@ -280,6 +280,32 @@ namespace {
         return g; // ran out of look-ahead: width unknown, not tight
     }
 
+    // Nathan's pointless-click test (v2.1.12): click on tick d, hold until
+    // the tick before it would hit something, then let go. Does that end up
+    // on the same path (same height, same direction, within 0.25 s) as never
+    // clicking? Then the click does nothing useful there. `plain` is the path
+    // with no input, position before each tick.
+    bool pointlessClick(look::Engine& e, int d, bool target, std::vector<CCPoint> const& plain) {
+        constexpr int kMeetTicks = 60;
+        constexpr float kMeetY = 10.f;
+        int room = e.room(d, target);
+        if (room < 2 || room == kSurvived) return false; // dies at once, or never meets an obstacle
+        int rel = d + room - 1;
+        int len = rel + kMeetTicks + 2;
+        std::vector<std::pair<int, int>> acts{{rel, 0}};
+        auto path = e.follow(d, target, acts, len);
+        int n = static_cast<int>(std::min(path.size(), plain.size()));
+        if (n < rel + 3) return false; // one of the two paths crashes first
+        for (int u = rel + 1; u + 1 < n; ++u) {
+            if (std::abs(path[u].y - plain[u].y) > kMeetY) continue;
+            float da = path[u + 1].y - path[u].y, db = plain[u + 1].y - plain[u].y;
+            bool sameWay = (da > 0.01f && db > 0.01f) || (da < -0.01f && db < -0.01f) ||
+                (std::abs(da) <= 0.01f && std::abs(db) <= 0.01f);
+            if (sameWay) return true;
+        }
+        return false;
+    }
+
 }
 
 class $modify(PIBGameLayer, GJBaseGameLayer) {
@@ -533,6 +559,28 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             }
             note(fmt::format("{} {} held {} tick(s): now would kill you; {}", modeName(p), what, best, why()));
             return hold(idx, target, best, false);
+        }
+
+        // Pointless clicks: held up to the obstacle and let go, you'd end up
+        // where you'd be by not clicking. Not here: the first tick in the
+        // window where the click does something and you can be saved (blue
+        // on the Debug Graph), else your timing.
+        {
+            auto plain = e.trace(0, e.startHeld, window + 200).pos;
+            if (!sim::overBudget() && pointlessClick(e, 0, target, plain)) {
+                for (int d = 1; d <= maxD && !sim::overBudget(); ++d) {
+                    if (pointlessClick(e, d, target, plain)) continue;
+                    Res r = e.savable(d, target);
+                    if (r == Res::Yes) {
+                        note(fmt::format("{} {} held {} tick(s): a click now ends up on the same path as not clicking; {}",
+                            modeName(p), what, d, why()));
+                        return hold(idx, target, d, false);
+                    }
+                    if (r == Res::Unknown) break;
+                }
+                note(fmt::format("{} {} sent now: a click now changes nothing lasting, but no later tick in the window is better", modeName(p), what));
+                return send(idx, target);
+            }
         }
 
         // Dark green: survives only with more inputs soon.
@@ -809,7 +857,8 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     // where a click would change nothing (in the air, no orb); blue where the
     // mod would hold your input (it survives only with more inputs soon, and
     // a later tight gap of 8 ticks or fewer gets through in one go, or you'd
-    // hit a wall within 8 ticks); grey
+    // hit a wall within 8 ticks, or a click there held up to the obstacle
+    // ends up on the same path as not clicking); grey
     // while not checked yet. Each frame checks only new ticks (3 ms at most)
     // and keeps the rest, so the dots fill in within a few frames.
     void drawDebugGraph() {
@@ -904,6 +953,8 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                     if (r >= 0) gc.room[g_tick + t] = r;
                     return r;
                 };
+                std::vector<CCPoint> plainLong;
+                bool hasPlain = false;
                 for (int d = 0; waveRule && d <= n; ++d) {
                     int abs = g_tick + d;
                     if (!gc.green.count(abs) || gc.blueChecked.count(abs)) continue;
@@ -914,7 +965,12 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                     if (sim::overBudget()) break;
                     gc.blueChecked.insert(abs);
                     bool firstOk = g.first >= 0 && gc.green.count(g_tick + g.first);
-                    if (firstOk && (g.tight || ra->second <= kAlmostWall)) gc.color[abs] = {0.2f, 0.55f, 1.f, 1.f};
+                    bool blue = firstOk && (g.tight || ra->second <= kAlmostWall);
+                    if (!blue) {
+                        if (!hasPlain) { plainLong = e.trace(0, b.gdHeld, window + 200).pos; hasPlain = true; }
+                        blue = !sim::overBudget() && pointlessClick(e, d, target, plainLong);
+                    }
+                    if (blue) gc.color[abs] = {0.2f, 0.55f, 1.f, 1.f};
                 }
                 for (int d = 0; d <= n; ++d) {
                     auto c = gc.color.find(g_tick + d);
