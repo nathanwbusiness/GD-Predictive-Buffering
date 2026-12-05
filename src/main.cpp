@@ -109,6 +109,7 @@ namespace {
         std::unordered_map<int, CCPoint> pos;
         std::unordered_map<int, int> room;       // green ticks: how long the input there lasts on its own
         std::unordered_set<int> blueChecked;
+        std::unordered_set<int> green;
     };
     GraphCache g_graph;
 
@@ -239,33 +240,72 @@ namespace {
     }
 }
 
-// ---- route comparison ---------------------------------------------------------
 namespace {
-    // Nathan's rule: two routes are the same if, within 0.25 s after the
-    // later input, they end up at the same height (within a third of a
-    // block) heading the same way. Each route includes the follow-ups it
-    // needs, so "click now, let go quickly, press again" can match "click
-    // later".
-    bool sameRoute(look::Engine& e, int a, int b, bool target, bool ownClock = true) {
+    // ---- wave rule ----------------------------------------------------------------
+    // Nathan's tight-gap rule (v2.1.11). An input that survives on its own
+    // through the look-ahead goes through. One that survives only with more
+    // inputs soon after (dark green) is held when there's a later run of
+    // ticks where one input alone gets past the spot it would crash at, and
+    // either that run is tight (8 ticks or fewer) or the input now would
+    // crash within 8 ticks. Then it goes on the first tick of that run
+    // (blue on the Debug Graph). Otherwise your timing wins.
+    constexpr int kTightGap = 8;
+    constexpr int kAlmostWall = 8;
+
+    struct OneGo { int first = -1; int width = 0; bool tight = false; };
+
+    // The first run of ticks after d (up to `last` for its first tick) where
+    // an input alone gets past the spot where an input on d crashes.
+    // roomAt(t) returns how long an input on t lasts on its own (kSurvived,
+    // or < 0 when unknown).
+    template <class F>
+    OneGo findOneGo(int d, int roomD, int last, int scanEnd, F&& roomAt) {
+        OneGo g;
+        int endD = d + roomD;
+        for (int t = d + 1; t <= scanEnd; ++t) {
+            int r = roomAt(t);
+            if (r < 0) break;
+            bool past = r == kSurvived || t + r > endD + (t - d) + 1;
+            if (past) {
+                if (g.first < 0) {
+                    if (t > last) break;
+                    g.first = t;
+                }
+                if (++g.width > kTightGap) return g; // wide: not tight
+            } else if (g.first >= 0) {
+                g.tight = true; // the run ended within kTightGap ticks
+                return g;
+            }
+        }
+        return g; // ran out of look-ahead: width unknown, not tight
+    }
+
+    // Nathan's pointless-click test (v2.1.12): click on tick d, hold until
+    // the tick before it would hit something, then let go. Does that end up
+    // on the same path (same height, same direction, within 0.25 s) as never
+    // clicking? Then the click does nothing useful there. `plain` is the path
+    // with no input, position before each tick.
+    bool pointlessClick(look::Engine& e, int d, bool target, std::vector<CCPoint> const& plain) {
         constexpr int kMeetTicks = 60;
         constexpr float kMeetY = 10.f;
-        if (ownClock) sim::startClock(3000, 4000);
-        std::vector<std::pair<int, int>> actsA, actsB;
-        if (e.plan(a, target, actsA) != Res::Yes) return false;
-        e.plan(b, target, actsB);
-        int len = b + kMeetTicks + 1;
-        auto pa = e.follow(a, target, actsA, len);
-        auto pb = e.follow(b, target, actsB, len);
-        int n = static_cast<int>(std::min(pa.size(), pb.size()));
-        for (int u = std::max(b, 1); u + 1 < n; ++u) {
-            if (std::abs(pa[u].y - pb[u].y) > kMeetY) continue;
-            float da = pa[u + 1].y - pa[u].y, db = pb[u + 1].y - pb[u].y;
+        int room = e.room(d, target);
+        if (room < 2 || room == kSurvived) return false; // dies at once, or never meets an obstacle
+        int rel = d + room - 1;
+        int len = rel + kMeetTicks + 2;
+        std::vector<std::pair<int, int>> acts{{rel, 0}};
+        auto path = e.follow(d, target, acts, len);
+        int n = static_cast<int>(std::min(path.size(), plain.size()));
+        if (n < rel + 3) return false; // one of the two paths crashes first
+        for (int u = rel + 1; u + 1 < n; ++u) {
+            if (std::abs(path[u].y - plain[u].y) > kMeetY) continue;
+            float da = path[u + 1].y - path[u].y, db = plain[u + 1].y - plain[u].y;
             bool sameWay = (da > 0.01f && db > 0.01f) || (da < -0.01f && db < -0.01f) ||
                 (std::abs(da) <= 0.01f && std::abs(db) <= 0.01f);
             if (sameWay) return true;
         }
         return false;
     }
+
 }
 
 class $modify(PIBGameLayer, GJBaseGameLayer) {
@@ -474,7 +514,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         char const* what = target ? "press" : "release";
         int window = windowTicks();
         sim::startClock(kDecideSoftUs, kDecideHardUs);
-        look::Engine e(this, p, b.gdHeld, window, horizonFor(p));
+        look::Engine e(this, p, b.gdHeld, window + kTightGap + 1, horizonFor(p));
         if (!e.ok) return send(idx, target);
 
         int room0 = e.room(0, target);
@@ -483,65 +523,98 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             note(fmt::format("{} {} sent now (look-ahead ran out of time)", modeName(p), what));
             return send(idx, target);
         }
-        if (s0 == Res::Yes && room0 == kSurvived) return send(idx, target); // nothing ahead: your timing
+        if (s0 == Res::Yes && room0 == kSurvived) return send(idx, target); // gets through on its own: your timing
 
-        // The graph: when you'd die (absolute tick) for each input tick.
         auto endOf = [&](int d, int room) { return room == kSurvived ? INT_MAX : d + room; };
-        int end0 = endOf(0, room0);
-        struct Cand { int d; int end; };
-        std::vector<Cand> cands;
         int maxD = std::min(window, e.baseEnd);
-        for (int d = 1; d <= maxD; ++d) {
-            if (sim::overBudget()) break;
-            int r = e.room(d, target);
-            if (r < 0) break;
-            int en = endOf(d, r);
-            if (s0 == Res::No) {
-                cands.push_back({d, en}); // saving you from death: any later tick may do
-            } else if (en == INT_MAX || en > end0 + d + 1) {
-                // Gets past the spot where the input now would crash. Waiting
-                // d ticks only to hit the same thing d ticks later doesn't count.
-                cands.push_back({d, en});
-            }
-        }
-        std::stable_sort(cands.begin(), cands.end(), [](Cand const& a, Cand const& b) { return a.end > b.end; });
-        int best = -1;
-        for (auto const& c : cands) {
-            Res r = e.savable(c.d, target);
-            if (r == Res::Yes) { best = c.d; break; }
-            if (r == Res::Unknown) break;
-        }
-
         std::string why0;
-        if (debugGraph()) {
-            e.trace(0, target, e.horizon);
-            why0 = fmt::format("now: crash after {} ticks{}", room0, deathInfo());
-        }
+        auto why = [&] {
+            if (debugGraph() && why0.empty()) {
+                e.trace(0, target, e.horizon);
+                why0 = fmt::format("now: crash after {} ticks{}", room0, deathInfo());
+            }
+            return why0;
+        };
+
         if (s0 == Res::No) {
+            // Saving you from death: the tick that lasts longest and can be saved.
+            struct Cand { int d; int end; };
+            std::vector<Cand> cands;
+            for (int d = 1; d <= maxD; ++d) {
+                if (sim::overBudget()) break;
+                int r = e.room(d, target);
+                if (r < 0) break;
+                cands.push_back({d, endOf(d, r)});
+            }
+            std::stable_sort(cands.begin(), cands.end(), [](Cand const& a, Cand const& c) { return a.end > c.end; });
+            int best = -1;
+            for (auto const& c : cands) {
+                Res r = e.savable(c.d, target);
+                if (r == Res::Yes) { best = c.d; break; }
+                if (r == Res::Unknown) break;
+            }
             if (best < 0) {
-                auto plain = e.trace(0, e.startHeld, maxD + look::kNoEffectTicks + 1).pos;
-                for (int d = 1; d <= maxD; ++d) {
-                    if (e.inputChangesNothing(d, target, false, plain, look::kNoEffectTicks)) {
-                        note(fmt::format("{} {} held {} tick(s): no tick in the window survives, an input there changes nothing; {}",
-                            modeName(p), what, d, why0));
-                        return hold(idx, target, d, false);
-                    }
-                }
-                note(fmt::format("{} {} sent now: no tick in the window survives; {}", modeName(p), what, why0));
+                note(fmt::format("{} {} sent now: no tick in the window survives; {}", modeName(p), what, why()));
                 return send(idx, target);
             }
-            note(fmt::format("{} {} held {} tick(s): now would kill you; {}", modeName(p), what, best, why0));
+            note(fmt::format("{} {} held {} tick(s): now would kill you; {}", modeName(p), what, best, why()));
             return hold(idx, target, best, false);
         }
-        if (best < 0) return send(idx, target); // waiting doesn't get you past anything: your timing
-        if (!sameRoute(e, 0, best, target)) {
-            note(fmt::format("{} {} sent now: waiting {} tick(s) would take a different route (yours wins: they don't end up at the same height within 0.25 s)",
-                modeName(p), what, best));
+
+        // Pointless clicks: held up to the obstacle and let go, you'd end up
+        // where you'd be by not clicking. Not here: the first tick in the
+        // window where the click does something and you can be saved (blue
+        // on the Debug Graph), else your timing.
+        {
+            auto plain = e.trace(0, e.startHeld, window + 200).pos;
+            if (!sim::overBudget() && pointlessClick(e, 0, target, plain)) {
+                for (int d = 1; d <= maxD && !sim::overBudget(); ++d) {
+                    if (pointlessClick(e, d, target, plain)) continue;
+                    Res r = e.savable(d, target);
+                    if (r == Res::Yes) {
+                        note(fmt::format("{} {} held {} tick(s): a click now ends up on the same path as not clicking; {}",
+                            modeName(p), what, d, why()));
+                        return hold(idx, target, d, false);
+                    }
+                    if (r == Res::Unknown) break;
+                }
+                note(fmt::format("{} {} sent now: a click now changes nothing lasting, but no later tick in the window is better", modeName(p), what));
+                return send(idx, target);
+            }
+        }
+
+        // Dark green: survives only with more inputs soon.
+        int scanEnd = std::min(window + kTightGap + 1, e.baseEnd);
+        std::map<int, int> rooms;
+        auto roomAt = [&](int t) {
+            auto it = rooms.find(t);
+            if (it != rooms.end()) return it->second;
+            int r = sim::overBudget() ? -1 : e.room(t, target);
+            rooms[t] = r;
+            return r;
+        };
+        OneGo g = findOneGo(0, room0, maxD, scanEnd, roomAt);
+        bool wall = room0 <= kAlmostWall;
+        if (g.first < 0 || !(g.tight || wall)) {
+            if (g.first >= 0) {
+                note(fmt::format("{} {} sent now: a later {} gets through in one go, but the gap is wide ({}+ ticks), so your timing wins",
+                    modeName(p), what, what, g.width));
+            }
             return send(idx, target);
         }
-        note(fmt::format("{} {} held {} tick(s): gets past what the early input would hit, same route (ends up at the same height); {}",
-            modeName(p), what, best, why0));
-        hold(idx, target, best, false);
+        // The first tick of the run you can still be saved from.
+        int pick = -1;
+        for (int t = g.first; t < g.first + g.width && t <= maxD; ++t) {
+            Res r = e.savable(t, target);
+            if (r == Res::Yes) { pick = t; break; }
+            if (r == Res::Unknown) break;
+        }
+        if (pick < 0) return send(idx, target);
+        note(fmt::format("{} {} held {} tick(s): {}; {}", modeName(p), what, pick,
+            g.tight ? fmt::format("tight gap ({} ticks) where one {} gets through", g.width, what)
+                    : fmt::format("you'd hit a wall within {} ticks", room0),
+            why()));
+        hold(idx, target, pick, false);
     }
 
     // ---- rescue release: robot, ship, wave (and dashes) while you hold ---------
@@ -781,9 +854,11 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     // One dot per tick in the buffer window, along your upcoming path: green
     // where your next input (a press, or a release if you're holding) would
     // let you survive, brighter for longer; red where it wouldn't; yellow
-    // where a click would change nothing (in the air, no orb); blue where it
-    // survives only with a quick extra input and a later tick takes the same
-    // route with one input; grey
+    // where a click would change nothing (in the air, no orb); blue where the
+    // mod would hold your input (it survives only with more inputs soon, and
+    // a later tight gap of 8 ticks or fewer gets through in one go, or you'd
+    // hit a wall within 8 ticks, or a click there held up to the obstacle
+    // ends up on the same path as not clicking); grey
     // while not checked yet. Each frame checks only new ticks (3 ms at most)
     // and keeps the rest, so the dots fill in within a few frames.
     void drawDebugGraph() {
@@ -814,12 +889,15 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             gc.pos.clear();
             gc.room.clear();
             gc.blueChecked.clear();
+            gc.green.clear();
             gc.layer = this;
             gc.serial = g_inputSerial;
         }
         sim::startClock(kDebugUs, kDebugUs + 1000);
         {
-            look::Engine e(this, p, b.gdHeld, window, horizonFor(p));
+            // Looks further than the window: the blue check needs to know
+            // how wide the gap after the last dot is.
+            look::Engine e(this, p, b.gdHeld, 2 * window + kTightGap + 1, horizonFor(p));
             if (e.ok) {
                 // You left the predicted path (a moving block, a portal...):
                 // start over.
@@ -829,12 +907,15 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                     gc.pos.clear();
                     gc.room.clear();
                     gc.blueChecked.clear();
+                    gc.green.clear();
                 }
                 std::erase_if(gc.color, [](auto const& kv) { return kv.first < g_tick; });
                 std::erase_if(gc.pos, [](auto const& kv) { return kv.first < g_tick; });
                 std::erase_if(gc.room, [](auto const& kv) { return kv.first < g_tick; });
                 std::erase_if(gc.blueChecked, [](int t) { return t < g_tick; });
-                int n = std::min(e.baseEnd, static_cast<int>(e.basePos.size()) - 1);
+                std::erase_if(gc.green, [](int t) { return t < g_tick; });
+                int full = std::min(e.baseEnd, static_cast<int>(e.basePos.size()) - 1);
+                int n = std::min(full, window);
                 std::vector<CCPoint> plain; // your path with no input, for the yellow check
                 bool needPlain = false;
                 for (int d = 0; d <= n; ++d) if (!gc.color.count(g_tick + d)) needPlain = true;
@@ -848,38 +929,47 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                         continue;
                     }
                     int room = e.room(d, target);
+                    if (room >= 0) gc.room[abs] = room;
                     Res r = room == kSurvived ? Res::Yes : (room < 0 ? Res::Unknown : e.savable(d, target));
                     if (r == Res::Yes) {
                         float f = room == kSurvived ? 1.f
                             : std::clamp(static_cast<float>(room) / e.horizon, 0.f, 1.f);
                         gc.color[abs] = {0.1f, 0.35f + 0.65f * f, 0.15f, 0.9f};
-                        gc.room[abs] = room;
+                        gc.green.insert(abs);
                     } else if (r == Res::No) {
                         gc.color[abs] = {1.f, 0.15f, 0.15f, 0.9f};
                     }
                 }
-                // Blue: an input here survives, but only with more inputs
-                // soon after, and a later tick in the window gets past that
-                // spot on its own and ends up on the same route. The mod holds
-                // an input made here until that later tick (same rule as
-                // when you really click, see decideWave).
+                // Blue: the mod would hold an input made here (Nathan's
+                // tight-gap rule, same as decideWave): it survives only with
+                // more inputs soon, and a later run of ticks where one input
+                // gets through is tight, or it would hit a wall within 8 ticks.
                 bool waveRule = target ? (p->m_isDart && !onDashOrb(p)) : releaseMatters(p);
+                auto roomAt = [&](int t) {
+                    auto it = gc.room.find(g_tick + t);
+                    if (it != gc.room.end()) return it->second;
+                    if (t > full || sim::overBudget()) return -1;
+                    int r = e.room(t, target);
+                    if (r >= 0) gc.room[g_tick + t] = r;
+                    return r;
+                };
+                std::vector<CCPoint> plainLong;
+                bool hasPlain = false;
                 for (int d = 0; waveRule && d <= n; ++d) {
                     int abs = g_tick + d;
+                    if (!gc.green.count(abs) || gc.blueChecked.count(abs)) continue;
                     auto ra = gc.room.find(abs);
-                    if (ra == gc.room.end() || ra->second == kSurvived || gc.blueChecked.count(abs)) continue;
+                    if (ra == gc.room.end() || ra->second == kSurvived) { gc.blueChecked.insert(abs); continue; }
                     if (sim::overBudget()) break;
-                    int endA = d + ra->second;
-                    int best = -1, bestEnd = 0;
-                    for (int d2 = d + 1; d2 <= std::min(n, d + window); ++d2) {
-                        auto rb = gc.room.find(g_tick + d2);
-                        if (rb == gc.room.end()) continue;
-                        int en = rb->second == kSurvived ? INT_MAX : d2 + rb->second;
-                        if (en > endA + (d2 - d) + 1 && (best < 0 || en > bestEnd)) { best = d2; bestEnd = en; }
-                    }
-                    bool blue = best >= 0 && sameRoute(e, d, best, target, false);
-                    if (sim::timedOut) break;
+                    OneGo g = findOneGo(d, ra->second, d + window, std::min(full, d + window + kTightGap + 1), roomAt);
+                    if (sim::overBudget()) break;
                     gc.blueChecked.insert(abs);
+                    bool firstOk = g.first >= 0 && gc.green.count(g_tick + g.first);
+                    bool blue = firstOk && (g.tight || ra->second <= kAlmostWall);
+                    if (!blue) {
+                        if (!hasPlain) { plainLong = e.trace(0, b.gdHeld, window + 200).pos; hasPlain = true; }
+                        blue = !sim::overBudget() && pointlessClick(e, d, target, plainLong);
+                    }
                     if (blue) gc.color[abs] = {0.2f, 0.55f, 1.f, 1.f};
                 }
                 for (int d = 0; d <= n; ++d) {
