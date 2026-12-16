@@ -625,9 +625,9 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             };
             // Far-off crash: only look for a better tick when the stretch is
             // tight (few different paths survive), not in open space.
-            bool near = room0 != kSurvived && room0 <= kOneGoNear;
-            bool tight = room0 != kSurvived && !near && countRoom();
-            if (near || tight) {
+            bool closeCrash = room0 != kSurvived && room0 <= kOneGoNear;
+            bool tight = room0 != kSurvived && !closeCrash && countRoom();
+            if (closeCrash || tight) {
                 // First tick where one input and nothing else lives through
                 // the whole look-ahead; failing that, the tick where a single
                 // held input lasts longest, if that's a long time (the end of
