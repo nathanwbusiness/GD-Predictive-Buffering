@@ -795,6 +795,20 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                     if (rc[0] == Res::No) {
                         int at = -1;
                         for (int d = 1; d < static_cast<int>(rc.size()); ++d) if (rc[d] == Res::Yes) { at = d; break; }
+                        // v2.1.39 (Nathan: held to a "safe" tick and died):
+                        // the first tick with a way through can still die
+                        // one tick later unless the next click is perfect
+                        // (room 1 at 2454 vs 19 one tick on). Among the
+                        // ticks with a way through, take the one that
+                        // lasts longest on its own; the earliest on ties.
+                        if (at > 0) {
+                            int bestR = e.room(at, target);
+                            for (int d = at + 1; d < static_cast<int>(rc.size()) && !sim::overBudget(); ++d) {
+                                if (rc[d] != Res::Yes) continue;
+                                int r = e.room(d, target);
+                                if (r >= 0 && bestR != kSurvived && (r == kSurvived || r > bestR + 2)) { bestR = r; at = d; }
+                            }
+                        }
                         if (at > 0) {
                             ++g_tally.reachHeld;
                             note(fmt::format("wave {} held {} tick(s): from now every way on dies within {} ticks; from then on there's a way through",
