@@ -249,6 +249,7 @@ namespace {
         // "No way out" verdicts that were sent through, checked against what
         // really happened: did you live through the whole look-ahead?
         int doomed = 0, doomedSurvived = 0, doomedDied = 0, doomedFar = 0;
+        int oneGoHeld = 0;
         int slackHeld = 0, slackSent = 0, slackUnsure = 0, slackFar = 0;
         int dpOverrides = 0, dpUnsure = 0, dpExactNo = 0; // wave: exact search vs the quick one
         std::map<std::string, int> byMode;
@@ -270,12 +271,12 @@ namespace {
             "lack of time {}, unanswered {}; rescue releases {}; look-ahead steps avg {} max {}; "
             "judged 'no way out' {} (of which far away and ignored {}), then you survived {}, died {}; "
             "exact search: said no way out {}, found a way where the quick one said none {}, unsure {}; "
-            "wave slack: held {}, sent as pressed {}, unsure {}, crash too far {}; by mode:{}",
+            "wave one-go held {}; wave slack: held {}, sent as pressed {}, unsure {}, crash too far {}; by mode:{}",
             t.decisions, t.sentNow, t.held, t.held ? double(t.heldTicks) / t.held : 0.0, t.outOfTime,
             t.decisions ? t.totalUs / t.decisions : 0, t.maxUs, t.recheckSkipped, t.recheckUnknown,
             t.rescues, t.decisions ? t.stepsTotal / t.decisions : 0, t.stepsMax, t.doomed, t.doomedFar,
             t.doomedSurvived, t.doomedDied, t.dpExactNo, t.dpOverrides, t.dpUnsure,
-            t.slackHeld, t.slackSent, t.slackUnsure, t.slackFar, modes);
+            t.oneGoHeld, t.slackHeld, t.slackSent, t.slackUnsure, t.slackFar, modes);
         t = Tally{};
         t.lastLogTick = g_tick;
     }
@@ -300,6 +301,7 @@ namespace {
     // is not acted on (your timing wins).
     constexpr int kWaveMaxHold = 12;
     constexpr int kTrustedDoom = 28;
+    constexpr int kOneGoNear = 48;     // one-go rule: your input crashes within this many ticks
     constexpr int kSlackH = 24;        // wave slack search: ticks after the window
     constexpr size_t kSlackCap = 40;   // wave slack search: different paths kept per tick
     constexpr long long kWaveSoftUs = 8000, kWaveHardUs = 13000; // wave look-ahead time limits
@@ -588,13 +590,14 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         char const* what = target ? "press" : "release";
         int window = windowTicks();
         bool wave = p->m_isDart;
+        int fullWindow = window;
         if (wave) {
             window = std::min(window, kWaveMaxHold);
             sim::startClock(kWaveSoftUs, kWaveHardUs);
         } else {
             sim::startClock(kDecideSoftUs, kDecideHardUs);
         }
-        look::Engine e(this, p, b.gdHeld, window + kTightGap + 1, horizonFor(p));
+        look::Engine e(this, p, b.gdHeld, (wave ? fullWindow : window) + kTightGap + 1, horizonFor(p));
         if (!e.ok) return send(idx, target);
 
         int room0 = e.room(0, target);
@@ -605,6 +608,26 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         }
         if (s0 == Res::Yes && room0 == kSurvived) return send(idx, target); // gets through on its own: your timing
         if (wave) {
+            // v2.1.21, Nathan's "wave test 1" goal: click early, hold all the
+            // way, and survive. If your input now crashes soon (holding on),
+            // the first tick in the Buffer Window where one input and no
+            // more gets through the whole look-ahead is the tick it goes on.
+            // That's proven (it simulates holding all the way), so it may use
+            // the whole window.
+            if (room0 != kSurvived && room0 <= kOneGoNear) {
+                int found = -1;
+                for (int d = 1; d <= std::min(fullWindow, e.baseEnd); ++d) {
+                    if (sim::overBudget()) break;
+                    int r = e.room(d, target);
+                    if (r < 0) break;
+                    if (r == kSurvived) { found = d; break; }
+                }
+                if (found > 0) {
+                    ++g_tally.oneGoHeld;
+                    note(fmt::format("wave {} held {} tick(s): holding from then on gets through, holding from now crashes in {}", what, found, room0));
+                    return hold(idx, target, found, false);
+                }
+            }
             // v2.1.20 (replaces the older wave rules): compare how much room
             // each timing in the window leaves you. Hold your input only to
             // a tick that clearly leaves more room; in open space (too many
