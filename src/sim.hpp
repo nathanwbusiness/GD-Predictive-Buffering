@@ -50,7 +50,17 @@ namespace prof {
         explicit Scope(Cat c) : c(c), t0(rd()) {}
         ~Scope() { cyc[c] += rd() - t0; ++cnt[c]; }
     };
-    inline void reset() { for (int i = 0; i < kCats; ++i) cyc[i] = cnt[i] = 0; }
+    // Which part of the look-ahead the physics steps were spent in.
+    enum Phase { PhOther, PhBase, PhTrace, PhNoEffect, PhOrbFire, PhRoom, PhProbe, PhSearch, PhDp, PhSlack, PhReach, PhFollow, kPhases };
+    inline char const* const phaseNames[kPhases] = {"other", "base path", "trace", "changes-nothing check", "orb fire", "room", "probe", "search walk", "dp", "slack", "reach", "follow"};
+    inline unsigned long long phaseSteps[kPhases] = {};
+    inline int phase = PhOther;
+    struct PhaseGuard {
+        int old;
+        explicit PhaseGuard(Phase p) : old(phase) { phase = p; }
+        ~PhaseGuard() { phase = old; }
+    };
+    inline void reset() { for (int i = 0; i < kCats; ++i) cyc[i] = cnt[i] = 0; for (auto& v : phaseSteps) v = 0; }
 }
 
 namespace sim {
@@ -438,6 +448,7 @@ namespace look {
             ++sim::wallDeaths;
         }
         ++sim::steps;
+        ++prof::phaseSteps[prof::phase];
         if ((sim::steps & 7) == 0 && sim::Clock::now() > sim::hardDeadline) {
             sim::timedOut = true;
             return St::Timeout;
@@ -590,6 +601,7 @@ namespace look {
             }
             ok = true;
             end = window + horizon;
+            prof::PhaseGuard _ph(prof::PhBase);
             for (int u = 0; u <= window; ++u) {
                 save(snapAt(0, u));
                 basePos.push_back(sim::player->getPosition());
@@ -649,6 +661,7 @@ namespace look {
         // The no-change run from here (tick t): the tick it dies, or kSurvived.
         // -1 if cut off by the time limit.
         int probe(int t) {
+            prof::PhaseGuard _ph(prof::PhProbe);
             std::vector<uint64_t> keys;
             int death = kSurvived;
             bool held = heldNow;
@@ -674,6 +687,7 @@ namespace look {
         // Full search from the current state (tick t0, last input on `last`).
         // Returns kSurvived or the latest death reached.
         int search(int level, int t0, int last, int depthLeft) {
+            prof::PhaseGuard _ph(prof::PhSearch);
             bool held = heldNow;
             int n = 0, s = kSurvived, tail = -1, mergeAt = INT_MAX;
             std::vector<int> orbs;
@@ -789,6 +803,7 @@ namespace look {
         // on it. With abortOnPrune it gives up as soon as it would have to
         // throw paths away.
         Res dp(int d, bool target, int H, size_t cap, bool abortOnPrune) {
+            prof::PhaseGuard _ph(prof::PhDp);
             if (!has(d)) return Res::No;
             cut = false;
             if (sim::overBudget()) return Res::Unknown;
@@ -855,6 +870,7 @@ namespace look {
         // has one or two, none means it's lost. Returns false when it can't
         // tell (too many different paths, as in open space, or out of time).
         bool slack(bool target, int W, int H, size_t cap, std::vector<int>& out) {
+            prof::PhaseGuard _ph(prof::PhSlack);
             W = std::min({W, baseEnd, 30});
             if (W < 0) return false;
             out.assign(W + 1, 0);
@@ -937,6 +953,7 @@ namespace look {
         std::vector<Bits> reachCur, reachPool;
 
         bool reach(bool target, int W, int H, size_t cap, bool needZero, std::vector<Res>& out, int* deadBy = nullptr) {
+            prof::PhaseGuard _ph(prof::PhReach);
             W = std::min({W, baseEnd, 127});
             out.clear();
             if (W < 0) return false;
@@ -1034,6 +1051,7 @@ namespace look {
         // nothing else happens. kSurvived = the whole horizon after d.
         // -1 = unknown (time limit).
         int room(int d, bool target, bool tap = false) {
+            prof::PhaseGuard _ph(prof::PhRoom);
             if (!has(d)) return -1;
             cut = false;
             end = d + horizon;
@@ -1051,6 +1069,7 @@ namespace look {
         // savable(d, ..., last = this) then only allows clicks after it:
         // you can't take back an orb you were holding into.
         int orbFireTick(int d, int len) {
+            prof::PhaseGuard _ph(prof::PhOrbFire);
             if (!has(d)) return -1;
             load(levels[0][d]);
             size_t before = sim::ringUses.size();
@@ -1098,6 +1117,7 @@ namespace look {
         // Position before each tick (index = tick) of the input on tick d
         // followed by `acts`, up to `len` ticks or a crash.
         std::vector<CCPoint> follow(int d, bool target, std::vector<std::pair<int, int>> const& acts, int len) {
+            prof::PhaseGuard _ph(prof::PhFollow);
             std::vector<CCPoint> out;
             if (!has(d)) return out;
             for (int u = 0; u < d; ++u) out.push_back(basePos[u]);
@@ -1123,6 +1143,7 @@ namespace look {
         // `tap`, the button goes back after one tick. `base` is the path with
         // no input, position before each tick from tick 0.
         bool inputChangesNothing(int d, bool target, bool tap, std::vector<CCPoint> const& base, int len) {
+            prof::PhaseGuard _ph(prof::PhNoEffect);
             if (!has(d) || sim::overBudget()) return false;
             load(levels[0][d]);
             bool before = heldNow;
@@ -1141,6 +1162,7 @@ namespace look {
         // The path with the input on tick d and nothing else, `len` ticks
         // long, collecting the obstacles it passes near.
         Trace trace(int d, bool target, int len) {
+            prof::PhaseGuard _ph(prof::PhTrace);
             Trace tr;
             if (!has(d)) return tr;
             for (int u = 0; u < d; ++u) { tr.pos.push_back(basePos[u]); tr.phys.push_back(basePhys[u]); }

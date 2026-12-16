@@ -331,6 +331,12 @@ namespace {
             }
             log::info("PIB profile (all look-ahead incl. debug graph and re-checks; input decisions alone took {} us):{} total counted {:.0f} us",
                 t.totalUs, pr, sumUs);
+            std::string ph;
+            unsigned long long all = 0;
+            for (auto v : prof::phaseSteps) all += v;
+            for (int i = 0; i < prof::kPhases; ++i)
+                if (prof::phaseSteps[i]) ph += fmt::format(" {} {} ({:.0f}%);", prof::phaseNames[i], prof::phaseSteps[i], all ? 100.0 * prof::phaseSteps[i] / all : 0.0);
+            log::info("PIB steps by phase ({} in all):{}", all, ph);
             prof::reset();
         }
         t = Tally{};
