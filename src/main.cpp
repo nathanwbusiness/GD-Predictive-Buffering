@@ -67,6 +67,7 @@ namespace {
     template <class T> T setting(char const* key) { return Mod::get()->getSettingValue<T>(key); }
     bool enabled()    { return setting<bool>("enabled"); }
     bool debugGraph() { return setting<bool>("debug-graph"); }
+    bool verboseLog() { return setting<bool>("verbose-log"); }
 
     // The buffer window is set in physics ticks (GD's fixed 240 per second
     // steps), so it covers the same time on every PC: 1 tick to half a second.
@@ -748,6 +749,27 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         if (!e.ok) return send(idx, target);
 
         int room0 = e.room(0, target);
+        // v2.1.37: optional detailed record of this wave decision for offline
+        // analysis (Settings > Verbose Log). The look-ahead run for it is
+        // extra, so it only happens when the setting is on.
+        if (wave && verboseLog() && !sim::overBudget()) {
+            int Wv = std::min(fullWindow, e.baseEnd);
+            std::string rooms, reachs;
+            for (int d = 0; d <= Wv && d < 64; ++d) {
+                int r = e.room(d, target);
+                rooms += r < 0 ? "?" : r == kSurvived ? "S" : fmt::format("{}", r);
+                rooms += ' ';
+                if (sim::overBudget()) break;
+            }
+            std::vector<Res> rcv;
+            sim::startClock(kWaveSoftUs, kWaveHardUs);
+            if (e.reach(target, Wv, kReachH, kReachCap, false, rcv))
+                for (auto r : rcv) reachs += r == Res::Yes ? 'Y' : r == Res::No ? 'N' : '?';
+            log::info("PIB V: tick {} {} at {:.1f},{:.1f} yvel {:.2f} speed {:.2f} size {:.2f} held {} window {} baseEnd {} room[d]= {}| reach[d]= {}",
+                g_tick, target ? "press" : "release", p->getPositionX(), p->getPositionY(), p->m_yVelocity, p->m_playerSpeed,
+                p->m_vehicleSize, b.gdHeld, fullWindow, e.baseEnd, rooms, reachs.empty() ? "-" : reachs);
+            sim::startClock(kWaveSoftUs, kWaveHardUs);
+        }
         // The wave rules below don't use the heuristic follow-up search for
         // "now" (it can eat most of the time budget before the scan starts,
         // v2.1.25): survive-on-its-own is all they need.

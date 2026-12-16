@@ -5,7 +5,7 @@
 	},
 	"id": "nathan.predictive-input-buffer",
 	"name": "Predictive Input Buffering",
-	"version": "v2.1.35",
+	"version": "v2.1.37",
 	"developer": "Nathan",
 	"description": "You stay in control: the mod only steps in when an input would get you killed or was clearly early.",
 	"tags": [
@@ -45,6 +45,12 @@
 			"type": "bool",
 			"name": "Debug Graph",
 			"description": "While you play, draw one dot per tick of the buffer window along your upcoming path: <cg>green</c> where your next input (a press, or a release while you hold) would do something and let you survive, brighter for longer, <cr>red</c> where it wouldn't, <cy>yellow</c> where a click would change nothing (in the air with no orb, for example), <cb>blue</c> where the mod would hold your input: you'd survive only by clicking again soon after, and a later tight gap (8 ticks or fewer) gets through with one input, or you'd hit a wall within 8 ticks, or the click held up to the next obstacle and then released would end up on the same path as not clicking (the mod waits for a tick where it matters), grey where the look-ahead ran out of time. The bottom-left corner shows why the mod last held or sent an input, and the same goes to the Geode log. Costs some FPS. It also writes what killed the hidden look-ahead player, and warns in the log when its prediction didn't match what really happened to you.",
+			"default": false
+		},
+		"verbose-log": {
+			"type": "bool",
+			"name": "Verbose Log",
+			"description": "For debugging: write a detailed line to the Geode log for every wave decision (position, speed, how long each possible click tick would last, which ticks have a way through, and the decision), plus what you actually did next and how you died. Costs extra look-ahead time on each wave input, so leave it off when not collecting logs.",
 			"default": false
 		}
 	}
