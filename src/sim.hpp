@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <chrono>
 #include <climits>
+#include <cmath>
 #include <cstring>
 #include <unordered_map>
 #include <unordered_set>
@@ -240,9 +241,17 @@ namespace look {
         return v[i];
     }
 
+    // Frontier buffers for the exact wave search (Engine::dp).
+    inline std::vector<Snap> dpCur, dpNxt, dpPool;
+    inline std::vector<unsigned> dpMaskCur, dpMaskPool;
+
     inline void releaseSnaps() {
         for (auto& v : levels) for (auto& s : v) if (s.cp) s.cp->release();
         levels.clear();
+        for (auto* v : {&dpCur, &dpNxt, &dpPool}) {
+            for (auto& s : *v) if (s.cp) s.cp->release();
+            v->clear();
+        }
     }
 
     inline void save(Snap& s) {
@@ -372,6 +381,26 @@ namespace look {
         mix(p->m_touchingRings ? p->m_touchingRings->count() : 0);
         mix(p->m_usedRings.size());
         for (auto* o : sim::used) mix(reinterpret_cast<uintptr_t>(o));
+        return h;
+    }
+
+    // Like stateKey, but positions are rounded to 1/8 unit, so paths that end
+    // up in the same place by different routes (wave: the same number of ups
+    // and downs, in another order) merge despite float rounding.
+    inline uint64_t dpKey(int t) {
+        auto* p = sim::player;
+        uint64_t h = 0xcbf29ce484222325ull;
+        auto mix = [&](uint64_t v) { h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2); };
+        auto q = [](double v) { return static_cast<uint64_t>(static_cast<int64_t>(std::llround(v * 8.0))); };
+        mix(static_cast<uint64_t>(t));
+        mix(q(p->m_position.x));
+        mix(q(p->m_position.y));
+        mix(q(p->m_yVelocity));
+        uint64_t f = 0;
+        int i = 0;
+        for (bool b : {heldNow, p->m_isOnGround, p->m_isUpsideDown, p->m_isOnSlope, p->m_isDashing, p->m_touchingGround})
+            f |= static_cast<uint64_t>(b) << i++;
+        mix(f);
         return h;
     }
 
@@ -637,6 +666,143 @@ namespace look {
                 }
             }
             return best;
+        }
+
+        // Exact search for wave (v2.1.19). From the input on tick d, every
+        // tick the button may be held or let go (all of them, not a few
+        // chosen timings), paths that end up in the same spot merge, and the
+        // answer is whether any path lives `H` more ticks. Yes is always
+        // sound. No is only given when no path was ever thrown away, so it's
+        // exact too; otherwise (too many different paths, as in open space,
+        // or out of time) the answer is Unknown, and the caller must not act
+        // on it. With abortOnPrune it gives up as soon as it would have to
+        // throw paths away.
+        Res dp(int d, bool target, int H, size_t cap, bool abortOnPrune) {
+            if (!has(d)) return Res::No;
+            cut = false;
+            if (sim::overBudget()) return Res::Unknown;
+            int t0 = startAt(d, target, false);
+            if (t0 < 0) return cut ? Res::Unknown : Res::No;
+            if (dpCur.size() < cap) dpCur.resize(cap);
+            if (dpNxt.size() < cap) dpNxt.resize(cap);
+            if (dpPool.size() < cap * 2) dpPool.resize(cap * 2);
+            save(dpCur[0]);
+            if (!dpCur[0].cp) return Res::Unknown;
+            size_t n = 1;
+            bool pruned = false;
+            std::vector<uint64_t> seen;
+            std::vector<std::pair<double, size_t>> ys;
+            for (int k = 0; k < H; ++k) {
+                int u = t0 + k;
+                size_t m = 0;
+                seen.clear();
+                ys.clear();
+                for (size_t i = 0; i < n; ++i) {
+                    for (int w = 0; w < 2; ++w) {
+                        if (sim::overBudget()) return Res::Unknown;
+                        load(dpCur[i]);
+                        St st = step(w != 0, u);
+                        if (st == St::Timeout) return Res::Unknown;
+                        if (st == St::Unknown) return Res::Yes; // reached something we don't simulate
+                        if (st == St::Died) continue;
+                        uint64_t key = dpKey(u + 1);
+                        if (std::find(seen.begin(), seen.end(), key) != seen.end()) continue;
+                        save(dpPool[m]);
+                        if (!dpPool[m].cp) return Res::Unknown;
+                        seen.push_back(key);
+                        ys.push_back({sim::player->m_position.y, m});
+                        ++m;
+                    }
+                }
+                if (m == 0) return pruned ? Res::Unknown : Res::No;
+                if (m > cap) {
+                    pruned = true;
+                    if (abortOnPrune) return Res::Unknown;
+                    // keep a spread of heights, extremes included
+                    std::sort(ys.begin(), ys.end());
+                    for (size_t j = 0; j < cap; ++j) {
+                        size_t pick = cap > 1 ? j * (m - 1) / (cap - 1) : 0;
+                        std::swap(dpNxt[j], dpPool[ys[pick].second]);
+                    }
+                    n = cap;
+                } else {
+                    for (size_t j = 0; j < m; ++j) std::swap(dpNxt[j], dpPool[j]);
+                    n = m;
+                }
+                std::swap(dpCur, dpNxt);
+            }
+            return Res::Yes;
+        }
+
+        // Slack (v2.1.20): how much room you have left if the input lands on
+        // tick d, for every d in 0..W at once. One search for all of them:
+        // the no-input path spawns an "input here" path on each tick, every
+        // path then may hold or let go on every tick, paths that end up in
+        // the same spot merge and remember which d's reach them. After W + H
+        // ticks, out[d] is the number of different spots still alive that
+        // input d can reach: a wide corridor has many, a frame-perfect one
+        // has one or two, none means it's lost. Returns false when it can't
+        // tell (too many different paths, as in open space, or out of time).
+        bool slack(bool target, int W, int H, size_t cap, std::vector<int>& out) {
+            W = std::min({W, baseEnd, 30});
+            if (W < 0) return false;
+            out.assign(W + 1, 0);
+            cut = false;
+            if (sim::overBudget()) return false;
+            if (dpCur.size() < cap + 1) dpCur.resize(cap + 1);
+            if (dpPool.size() < cap * 2 + 2) dpPool.resize(cap * 2 + 2);
+            dpMaskCur.assign(cap + 1, 0);
+            dpMaskPool.assign(cap * 2 + 2, 0);
+            size_t n = 0;
+            int T = W + H;
+            std::vector<std::pair<uint64_t, size_t>> seen;
+            for (int t = 0; t < T; ++t) {
+                size_t m = 0;
+                seen.clear();
+                bool full = false;
+                auto add = [&](unsigned mask) {
+                    uint64_t key = dpKey(t + 1);
+                    for (auto& pr : seen) {
+                        if (pr.first == key) { dpMaskPool[pr.second] |= mask; return true; }
+                    }
+                    if (m >= cap * 2 + 1) { full = true; return false; }
+                    save(dpPool[m]);
+                    if (!dpPool[m].cp) return false;
+                    dpMaskPool[m] = mask;
+                    seen.push_back({key, m});
+                    ++m;
+                    return true;
+                };
+                for (size_t i = 0; i < n; ++i) {
+                    for (int w = 0; w < 2; ++w) {
+                        if (sim::overBudget()) return false;
+                        load(dpCur[i]);
+                        St st = step(w != 0, t);
+                        if (st == St::Timeout || st == St::Unknown) return false;
+                        if (st == St::Died) continue;
+                        if (!add(dpMaskCur[i])) return false;
+                    }
+                }
+                if (t <= W && has(t)) {
+                    if (sim::overBudget()) return false;
+                    load(levels[0][t]);
+                    St st = step(target, t);
+                    if (st == St::Timeout || st == St::Unknown) return false;
+                    if (st == St::Alive && !add(1u << t)) return false;
+                }
+                if (full) return false;
+                if (m == 0) return true; // nothing lives: every d is lost
+                if (m > cap) return false; // too many different paths: open space
+                for (size_t j = 0; j < m; ++j) {
+                    std::swap(dpCur[j], dpPool[j]);
+                    dpMaskCur[j] = dpMaskPool[j];
+                }
+                n = m;
+            }
+            for (size_t j = 0; j < n; ++j)
+                for (int d = 0; d <= W; ++d)
+                    if ((dpMaskCur[j] >> d) & 1u) ++out[d];
+            return true;
         }
 
         bool has(int d) const { return ok && d >= 0 && d <= baseEnd; }

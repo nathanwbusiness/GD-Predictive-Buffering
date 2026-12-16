@@ -1,3 +1,25 @@
+# v2.1.20
+- Wave: one rule instead of five (Nathan: "still feels kind of bad"). His Dec 15 v2.1.19 log showed the wave rules almost never acted: 87 times the crash was "too far", 54 times the exact search showed the older quick search had been wrong, only 8 holds. Nobody can use "you can still be saved by perfect later inputs" in a frame-perfect corridor, because it is nearly always true. The new rule counts how much room each timing leaves you: for every tick in the window (up to 12), how many different spots you can still be alive in 24 ticks later (any holds and releases). A frame-perfect corridor has one or two, a wider one many. If a later tick in the window clearly leaves more room than your own timing (at least 2 more and 1.5 times as much, or you'd have none), your input waits for the earliest such tick. In open space there are too many paths to count and the mod stays out of it; so does anything it can't work out in time.
+- Wave look-ahead time limit raised to 8 ms soft / 13 ms hard, since tight corridors are where this search is cheap and where it matters.
+- The older wave rules (tight-gap, pointless-click, exact "no way out") are no longer used for wave (still there for ship, robot and dash release timing).
+
+# v2.1.19
+- Wave: exact "can you be saved" search for tight spaces (the local version of Nathan's learn-the-level idea). When the quick search says there's no way out, the mod now runs an exact one over the next 30 ticks: every tick the button may be held or let go, paths that end up in the same spot merge, and it asks if any path lives. Three outcomes: it finds a way out (the quick search was wrong; your timing stands), it proves there is none (then the mod looks for the earliest tick within 12 where a way out exists, and holds your input to it), or it can't be sure (too many different paths, as in open space, or out of time; your timing stands). So the mod only moves a wave input when it has proof, and open space never takes over.
+- The log summary shows how often each outcome happened.
+
+# v2.1.18
+- Pointless-click rule (v2.1.12) only applies when the click-now path would hit something within 12 ticks. In the Dec 15 log it delayed six clicks in a row by 16 ticks at the level start, in open space. Three reviewers voted on the wave changes: caps and ignoring far-off "no way out" passed 2-1 each; removing this rule outright failed 1-2, and "only when the obstacle is near" was the fix two of them proposed. Per-mode switches failed 0-3.
+
+# v2.1.17
+- The rescue release is gone (Nathan's request, Dec 16). The mod now never presses or releases for you in any mode: it only holds back a press or release you made, by up to the buffer window (wave: up to 12 ticks). v2.1.16's "rescue only within 24 ticks" rule is dropped with it.
+
+# v2.1.16
+- Wave "takes over for you" (Nathan, Dec 16). His Dec 15 log had wave inputs held 50-116 ticks (up to half a second) because the look-ahead said "no way out now" when the crash was 60-120 ticks away. Far-off verdicts like that are the least reliable (the search only tries a limited set of follow-up timings), and the player had in fact lived through almost all of them.
+  - A wave input is never moved by more than 12 ticks (about 50 ms), whatever the Buffer Window says.
+  - "No way out" is only acted on when the crash is within 28 ticks. Farther away, your timing wins.
+  - Rescue releases (robot, ship, wave, dashes) only when holding would crash within 24 ticks; before, one fired with the crash 51 ticks away.
+- Log summary now also counts, for every "no way out" verdict, whether you really lived through the next look-ahead (false alarms) or died, plus look-ahead steps per decision. Next round of logs will tell how often the look-ahead is wrong.
+
 # v2.1.15
 - Spider: the hidden player no longer presses an already-held button when it starts or rewinds. Nathan's Dec 15 log showed the spider prediction leaving your path 1-2 ticks after almost every input (15 of 22 matched with the old method, 21 of 22 when starting held without a press). In a spider that second press made it teleport again, so every "first tick you can be saved from" in spider parts was judged from a wrong path. Other modes are unchanged.
 

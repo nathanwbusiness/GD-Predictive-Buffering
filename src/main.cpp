@@ -21,14 +21,12 @@
 //     doesn't count, so in open space and straight sections you're free.
 //   - Otherwise it goes through. Your route.
 //
-// Robot, ship, wave (and dashes) while you hold: if letting go is the only
-// way to survive and letting go now clearly survives, the mod lets go for you
-// on the latest tick that still works. It never
-// presses for you; press again yourself to go back up.
+// The mod never presses or releases for you (v2.1.17 removed the rescue
+// release at Nathan's request): it only moves an input you made, later.
 //
 // Hooks (GD 2.2091, Geode 6.1.0):
 //   GJBaseGameLayer::handleButton          your jump input
-//   GJBaseGameLayer::processCommands       once per tick: sends held inputs, rescue
+//   GJBaseGameLayer::processCommands       once per tick: sends held inputs,
 //                                          releases, debug graph
 //   GJBaseGameLayer::collisionCheckObjects what the hidden player may touch
 //   EnhancedGameObject / RingObject        the hidden player's touches don't use or
@@ -247,10 +245,19 @@ namespace {
         int decisions = 0, sentNow = 0, held = 0, outOfTime = 0;
         long long heldTicks = 0, totalUs = 0, maxUs = 0;
         int recheckSkipped = 0, recheckUnknown = 0, rescues = 0;
+        long long stepsTotal = 0, stepsMax = 0;
+        // "No way out" verdicts that were sent through, checked against what
+        // really happened: did you live through the whole look-ahead?
+        int doomed = 0, doomedSurvived = 0, doomedDied = 0, doomedFar = 0;
+        int slackHeld = 0, slackSent = 0, slackUnsure = 0, slackFar = 0;
+        int dpOverrides = 0, dpUnsure = 0, dpExactNo = 0; // wave: exact search vs the quick one
         std::map<std::string, int> byMode;
         int lastLogTick = 0;
     };
     Tally g_tally;
+    // A "no way out" verdict being checked: alive until this tick = false alarm.
+    int g_doomUntil = -1;
+    GJBaseGameLayer* g_doomLayer = nullptr;
 
     void flushTally(bool force) {
         auto& t = g_tally;
@@ -260,10 +267,15 @@ namespace {
         for (auto const& [m, n] : t.byMode) modes += fmt::format(" {}={}", m, n);
         log::info("PIB summary: {} inputs decided (sent as you pressed {}, held {} by {:.1f} ticks on average, "
             "look-ahead ran out of time on {}); decision time avg {} us, max {} us; held re-checks skipped for "
-            "lack of time {}, unanswered {}; rescue releases {}; by mode:{}",
+            "lack of time {}, unanswered {}; rescue releases {}; look-ahead steps avg {} max {}; "
+            "judged 'no way out' {} (of which far away and ignored {}), then you survived {}, died {}; "
+            "exact search: said no way out {}, found a way where the quick one said none {}, unsure {}; "
+            "wave slack: held {}, sent as pressed {}, unsure {}, crash too far {}; by mode:{}",
             t.decisions, t.sentNow, t.held, t.held ? double(t.heldTicks) / t.held : 0.0, t.outOfTime,
             t.decisions ? t.totalUs / t.decisions : 0, t.maxUs, t.recheckSkipped, t.recheckUnknown,
-            t.rescues, modes);
+            t.rescues, t.decisions ? t.stepsTotal / t.decisions : 0, t.stepsMax, t.doomed, t.doomedFar,
+            t.doomedSurvived, t.doomedDied, t.dpExactNo, t.dpOverrides, t.dpUnsure,
+            t.slackHeld, t.slackSent, t.slackUnsure, t.slackFar, modes);
         t = Tally{};
         t.lastLogTick = g_tick;
     }
@@ -280,6 +292,19 @@ namespace {
     // (blue on the Debug Graph). Otherwise your timing wins.
     constexpr int kTightGap = 8;
     constexpr int kAlmostWall = 8;
+    // v2.1.16 (Nathan: wave "takes over for you" in open space). The look-ahead
+    // can only prove "no way out" when the crash is close; far away it
+    // misses timings, and the Dec 15 log shows holds of 50-116 ticks from
+    // verdicts like that. So: a wave input is never moved by more than
+    // kWaveMaxHold ticks, and a "no way out" farther than kTrustedDoom ticks
+    // is not acted on (your timing wins).
+    constexpr int kWaveMaxHold = 12;
+    constexpr int kTrustedDoom = 28;
+    constexpr int kSlackH = 24;        // wave slack search: ticks after the window
+    constexpr size_t kSlackCap = 40;   // wave slack search: different paths kept per tick
+    constexpr long long kWaveSoftUs = 8000, kWaveHardUs = 13000; // wave look-ahead time limits
+    constexpr int kDpHorizon = 30;   // exact search: ticks to live after the input
+    constexpr size_t kDpCap = 16;    // exact search: different paths kept per tick
 
     struct OneGo { int first = -1; int width = 0; bool tight = false; };
 
@@ -474,6 +499,8 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         t.totalUs += us;
         t.maxUs = std::max<long long>(t.maxUs, us);
         t.byMode[modeName(p)]++;
+        t.stepsTotal += sim::steps;
+        t.stepsMax = std::max<long long>(t.stepsMax, sim::steps);
         if (sim::timedOut || sim::Clock::now() > sim::hardDeadline) ++t.outOfTime;
         if (b.pending) { ++t.held; t.heldTicks += b.recheck ? 0 : b.wait; }
         else ++t.sentNow;
@@ -560,7 +587,13 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         auto& b = g_buf[idx];
         char const* what = target ? "press" : "release";
         int window = windowTicks();
-        sim::startClock(kDecideSoftUs, kDecideHardUs);
+        bool wave = p->m_isDart;
+        if (wave) {
+            window = std::min(window, kWaveMaxHold);
+            sim::startClock(kWaveSoftUs, kWaveHardUs);
+        } else {
+            sim::startClock(kDecideSoftUs, kDecideHardUs);
+        }
         look::Engine e(this, p, b.gdHeld, window + kTightGap + 1, horizonFor(p));
         if (!e.ok) return send(idx, target);
 
@@ -571,9 +604,43 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             return send(idx, target);
         }
         if (s0 == Res::Yes && room0 == kSurvived) return send(idx, target); // gets through on its own: your timing
+        if (wave) {
+            // v2.1.20 (replaces the older wave rules): compare how much room
+            // each timing in the window leaves you. Hold your input only to
+            // a tick that clearly leaves more room; in open space (too many
+            // paths to count) or when unsure, your timing wins.
+            if (room0 != kSurvived && room0 > window + kSlackH) {
+                ++g_tally.slackFar;
+                return send(idx, target);
+            }
+            std::vector<int> sl;
+            if (!e.slack(target, window, kSlackH, kSlackCap, sl) || sl.empty()) {
+                ++g_tally.slackUnsure;
+                note(fmt::format("wave {} sent now: can't count your room (open space or out of time)", what));
+                return send(idx, target);
+            }
+            int bestD = 0;
+            for (int d = 1; d < static_cast<int>(sl.size()); ++d)
+                if (sl[d] > sl[bestD]) bestD = d;
+            int s0n = sl[0], best = sl[bestD];
+            bool clearly = best > s0n && (best - s0n >= 2 || s0n == 0) && (s0n == 0 || 2 * best >= 3 * s0n);
+            if (bestD == 0 || !clearly) {
+                ++g_tally.slackSent;
+                note(fmt::format("wave {} sent now: room now {} (best {} at +{})", what, s0n, best, bestD));
+                return send(idx, target);
+            }
+            ++g_tally.slackHeld;
+            note(fmt::format("wave {} held {} tick(s): room {} now, {} then", what, bestD, s0n, best));
+            return hold(idx, target, bestD, false);
+        }
+        if (s0 == Res::No && room0 != kSurvived && room0 > kTrustedDoom) {
+            ++g_tally.doomedFar;
+            note(fmt::format("{} {} sent now: the crash is {} ticks away, too far to be sure nothing saves you", modeName(p), what, room0));
+            return send(idx, target);
+        }
 
         auto endOf = [&](int d, int room) { return room == kSurvived ? INT_MAX : d + room; };
-        int maxD = std::min(window, e.baseEnd);
+        int maxD = std::min({window, e.baseEnd, kWaveMaxHold});
         std::string why0;
         auto why = [&] {
             if (debugGraph() && why0.empty()) {
@@ -583,25 +650,39 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             return why0;
         };
 
+        // v2.1.19: "no way out" is only acted on when the exact search agrees
+        // (every timing, every tick, paths merged). If it finds a way out, the
+        // quick search was wrong. If it can't be sure (open space has far too
+        // many paths, or out of time), your timing wins.
         if (s0 == Res::No) {
-            // Saving you from death: the tick that lasts longest and can be saved.
-            struct Cand { int d; int end; };
-            std::vector<Cand> cands;
-            for (int d = 1; d <= maxD; ++d) {
-                if (sim::overBudget()) break;
-                int r = e.room(d, target);
-                if (r < 0) break;
-                cands.push_back({d, endOf(d, r)});
+            Res x = e.dp(0, target, kDpHorizon, kDpCap, true);
+            if (x == Res::Yes) {
+                ++g_tally.dpOverrides;
+                note(fmt::format("{} {}: the quick search said no way out, the exact one found one; your timing stands", modeName(p), what));
+                s0 = Res::Yes;
+            } else if (x == Res::Unknown) {
+                ++g_tally.dpUnsure;
+                note(fmt::format("{} {} sent now: can't be sure there's no way out (crash in {} ticks)", modeName(p), what, room0));
+                return send(idx, target);
+            } else {
+                ++g_tally.dpExactNo;
             }
-            std::stable_sort(cands.begin(), cands.end(), [](Cand const& a, Cand const& c) { return a.end > c.end; });
+        }
+
+        if (s0 == Res::No) {
+            // Exactly doomed on your timing: the earliest tick within a few
+            // ticks where the exact search finds a way out.
             int best = -1;
-            for (auto const& c : cands) {
-                Res r = e.savable(c.d, target);
-                if (r == Res::Yes) { best = c.d; break; }
+            for (int d = 1; d <= maxD; ++d) {
+                Res r = e.dp(d, target, kDpHorizon, kDpCap, false);
+                if (r == Res::Yes) { best = d; break; }
                 if (r == Res::Unknown) break;
             }
             if (best < 0) {
-                note(fmt::format("{} {} sent now: no tick in the window survives; {}", modeName(p), what, why()));
+                note(fmt::format("{} {} sent now: no tick within {} ticks survives; {}", modeName(p), what, maxD, why()));
+                ++g_tally.doomed;
+                g_doomUntil = g_tick + horizonFor(p);
+                g_doomLayer = this;
                 return send(idx, target);
             }
             note(fmt::format("{} {} held {} tick(s): now would kill you; {}", modeName(p), what, best, why()));
@@ -614,7 +695,11 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         // on the Debug Graph), else your timing.
         {
             auto plain = e.trace(0, e.startHeld, window + 200).pos;
-            if (!sim::overBudget() && pointlessClick(e, 0, target, plain)) {
+            // Only when the obstacle is close (2 of 3 reviewers, Dec 16): in
+            // open space a click isn't "pointless", it's just early.
+            constexpr int kPointlessNear = 12;
+            if (!sim::overBudget() && room0 != kSurvived && room0 <= kPointlessNear &&
+                pointlessClick(e, 0, target, plain)) {
                 for (int d = 1; d <= maxD && !sim::overBudget(); ++d) {
                     if (pointlessClick(e, d, target, plain)) continue;
                     Res r = e.savable(d, target);
@@ -631,7 +716,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         }
 
         // Dark green: survives only with more inputs soon.
-        int scanEnd = std::min(window + kTightGap + 1, e.baseEnd);
+        int scanEnd = std::min(maxD + kTightGap + 1, e.baseEnd);
         std::map<int, int> rooms;
         auto roomAt = [&](int t) {
             auto it = rooms.find(t);
@@ -664,54 +749,6 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         hold(idx, target, pick, false);
     }
 
-    // ---- rescue release: robot, ship, wave (and dashes) while you hold ---------
-    // Only when it's sure: holding on dies, letting go yourself next tick (or
-    // any later tick) can't save you, and letting go now survives the whole
-    // look-ahead with no further input.
-    void rescueCheck(int idx, PlayerObject* p) {
-        auto& b = g_buf[idx];
-        if (g_tick < b.holdOkUntil) return;
-        long long left = kFrameUs - g_frameUsedUs;
-        if (left <= 0) return;
-        sim::startClock(left, left + 2000);
-        bool release = false;
-        std::string info;
-        {
-            look::Engine e(this, p, true, 1, horizonFor(p));
-            if (e.ok) {
-                int keepRoom = e.room(0, true);
-                if (keepRoom == kSurvived) {
-                    b.holdOkUntil = g_tick + 8; // holding is safe for now; look again soon
-                } else if (keepRoom >= 0) {
-                    int relRoom = e.room(0, false);
-                    if (relRoom == kSurvived) {
-                        // Only on the last tick it works: if letting go one
-                        // tick later still survives on its own, wait.
-                        int laterRoom = e.has(1) ? e.room(1, false) : 0;
-                        if (laterRoom >= 0 && laterRoom != kSurvived) {
-                            Res keep = e.has(1) ? e.savable(1, true, false, 0) : Res::No;
-                            release = keep == Res::No;
-                        }
-                        if (release && debugGraph()) {
-                            e.trace(0, true, e.horizon);
-                            info = fmt::format("holding crashes after {} ticks{}; letting go a tick later crashes too", keepRoom, deathInfo());
-                        }
-                    } else if (relRoom >= 0) {
-                        b.holdOkUntil = g_tick + 2; // letting go doesn't clearly save you either
-                    }
-                }
-            }
-        }
-        g_frameUsedUs += sim::elapsedUs();
-        if (release) {
-            note(fmt::format("{}: let go for you (the only way to survive, on the last tick it works); {}",
-                modeName(p), info));
-            send(idx, false);
-            ++g_tally.rescues;
-            b.rescued = true;
-        }
-    }
-
     // ---- the hidden player only touches what we can simulate ------------------
     void collisionCheckObjects(PlayerObject* player, std::vector<GameObject*>* objects, int count, float dt) {
         if (!sim::running || player != sim::player || !objects) {
@@ -742,6 +779,10 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         syncLayer();
         ++g_tick;
+        if (g_doomUntil >= 0 && g_tick >= g_doomUntil) {
+            if (g_doomLayer == this) ++g_tally.doomedSurvived;
+            g_doomUntil = -1;
+        }
         g_inOurCmd = true;
         if (debugGraph() && g_settingsLogged != this) {
             g_settingsLogged = this;
@@ -777,7 +818,6 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             if (b.rescued) continue; // never presses for you
             // e.g. you let go while a tapped press waited: time the release now
             if (b.realHeld != b.gdHeld) { decide(idx, p, b.realHeld); continue; }
-            if (b.gdHeld && b.realHeld && releaseMatters(p)) rescueCheck(idx, p);
         }
         if (debugGraph() && applies(m_player1)) { predictionCheck(m_player1); logStats(); }
         flushTally(false);
@@ -1218,6 +1258,7 @@ class $modify(PIBPlayLayer, PlayLayer) {
     }
 
     void resetLevel() {
+        if (g_doomUntil >= 0) { ++g_tally.doomedDied; g_doomUntil = -1; }
         flushTally(true);
         clearState();
         PlayLayer::resetLevel();
