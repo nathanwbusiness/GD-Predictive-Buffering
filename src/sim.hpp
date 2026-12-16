@@ -1009,6 +1009,27 @@ namespace look {
             return death == kSurvived ? kSurvived : death - d;
         }
 
+        // v2.1.29 (Nathan, green orb): a press you keep holding fires the
+        // first orb it reaches (cube, ball, robot, spider fire a held press
+        // on overlap). Returns the tick that happens on, holding from tick
+        // d for up to `len` ticks, or -1 (no orb, or a crash first).
+        // savable(d, ..., last = this) then only allows clicks after it:
+        // you can't take back an orb you were holding into.
+        int orbFireTick(int d, int len) {
+            if (!has(d)) return -1;
+            load(levels[0][d]);
+            size_t before = sim::ringUses.size();
+            sim::curTick = d;
+            setButton(true);
+            if (sim::ringUses.size() > before) return sim::ringUses[before];
+            for (int u = d; u < d + len; ++u) {
+                St st = step(true, u);
+                if (sim::ringUses.size() > before) return sim::ringUses[before];
+                if (st != St::Alive) break;
+            }
+            return -1;
+        }
+
         // Can you still be saved (by later clicks at any timing, or orbs)
         // if the input lands on tick d? With `last`, the earliest follow-up
         // is last + 1 (defaults to the tick after the input).

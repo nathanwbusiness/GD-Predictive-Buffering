@@ -58,7 +58,7 @@ namespace {
     constexpr double kTickMs = 1000.0 / 240.0;
 
     // Look-ahead time limits, so inputs never cause lag spikes.
-    constexpr long long kDecideSoftUs = 5000, kDecideHardUs = 9000;   // per input
+    constexpr long long kDecideSoftUs = 8000, kDecideHardUs = 12000;   // per input
     constexpr long long kFrameUs = 4000;                                // per frame, for re-checks
     constexpr long long kDebugUs = 3000;                                // per frame, debug graph
     constexpr long long kGraphReachUs = 10000;                          // debug graph, wave way-on search (every ~6 frames)
@@ -616,7 +616,11 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 if (yellow < 0) yellow = d;
                 continue;
             }
-            Res r = e.savable(d, true, tap);
+            // A held press that runs into an orb fires it there; clicks
+            // after your press only count from then on.
+            int fire = tap ? -1 : e.orbFireTick(d, window);
+            Res r = e.savable(d, true, tap, fire >= 0 ? fire : INT_MIN);
+            if (fire >= 0 && d == 0 && debugGraph() && orbs.empty()) orbs = fmt::format("an orb {} ticks ahead, held into", fire);
             if (r == Res::Yes) {
                 if (d == 0) {
                     // v2.1.28 debug log for the green orb case: what a click
@@ -635,6 +639,24 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             }
             if (r == Res::Unknown) {
                 if (d == 0) {
+                    // v2.1.29 (green orb: an early click into an orb went
+                    // through on a timeout and the orb killed you). If the
+                    // press fires an orb, it moves only to a tick where it
+                    // gets you through the whole look-ahead on its own.
+                    if (fire >= 0 && !tap) {
+                        int r0 = e.room(0, true);
+                        if (r0 != kSurvived && r0 >= 0) {
+                            for (int dd = 1; dd <= maxD; ++dd) {
+                                int rr = e.room(dd, true);
+                                if (rr < 0) break;
+                                if (rr == kSurvived) {
+                                    note(fmt::format("{} press held {} tick(s): it fires an orb that kills you in {} ticks; from then on it gets you through (look-ahead ran out of time)",
+                                        modeName(p), dd, r0));
+                                    return hold(idx, true, dd, true);
+                                }
+                            }
+                        }
+                    }
                     note(fmt::format("{} press sent now (look-ahead ran out of time, {} us)", modeName(p), sim::elapsedUs()));
                     return send(idx, true);
                 }
@@ -666,7 +688,11 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         Res r;
         {
             look::Engine e(this, p, b.gdHeld, 0, horizonFor(p));
-            r = e.ok ? e.savable(0, b.target, !b.realHeld) : Res::Yes;
+            if (!e.ok) r = Res::Yes;
+            else {
+                int fire = (b.target && b.realHeld) ? e.orbFireTick(0, windowTicks()) : -1;
+                r = e.savable(0, b.target, !b.realHeld, fire >= 0 ? fire : INT_MIN);
+            }
         }
         g_frameUsedUs += sim::elapsedUs();
         if (r == Res::Unknown) ++g_tally.recheckUnknown;
@@ -1231,7 +1257,8 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                         if (rr == gc.reach.end()) continue; // not searched yet: grey for now
                         r = rr->second;
                     } else {
-                        r = e.savable(d, target);
+                        int fire = (target && cubeLike(p)) ? e.orbFireTick(d, window) : -1;
+                        r = e.savable(d, target, false, fire >= 0 ? fire : INT_MIN);
                     }
                     if (r == Res::Yes) gc.color[abs] = {1.f, 0.55f, 0.1f, 0.95f};       // orange: lives only with more clicks
                     else if (r == Res::No) gc.color[abs] = {1.f, 0.15f, 0.15f, 0.95f};  // red: dead whatever you do
@@ -1457,14 +1484,15 @@ class $modify(PIBPlayLayer, PlayLayer) {
             sim::died = true;
             return;
         }
-        // Only the first call per death (the game repeats it while you're
-        // dead, which filled the 100-line log budget with one spike).
-        if (debugGraph() && !sim::running && player == m_player1 && !player->m_isDead && g_realDeathLogs++ < 300) {
+        // Only when you really die (the game also calls this while you
+        // can't die yet, right after a respawn, which filled the log).
+        bool wasDead = player && player->m_isDead;
+        PlayLayer::destroyPlayer(player, object);
+        if (debugGraph() && !sim::running && player == m_player1 && !wasDead && player->m_isDead && g_realDeathLogs++ < 300) {
             auto pos = player->getPosition();
             log::info("PIB real death: object {} type {} at {:.0f},{:.0f} ({})", object ? object->m_objectID : -1,
                 object ? static_cast<int>(object->m_objectType) : -1, pos.x, pos.y, modeName(player));
         }
-        PlayLayer::destroyPlayer(player, object);
     }
 
     void resetLevel() {
