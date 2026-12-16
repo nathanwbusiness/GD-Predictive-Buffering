@@ -247,10 +247,17 @@ namespace {
         int decisions = 0, sentNow = 0, held = 0, outOfTime = 0;
         long long heldTicks = 0, totalUs = 0, maxUs = 0;
         int recheckSkipped = 0, recheckUnknown = 0, rescues = 0;
+        long long stepsTotal = 0, stepsMax = 0;
+        // "No way out" verdicts that were sent through, checked against what
+        // really happened: did you live through the whole look-ahead?
+        int doomed = 0, doomedSurvived = 0, doomedDied = 0, doomedFar = 0;
         std::map<std::string, int> byMode;
         int lastLogTick = 0;
     };
     Tally g_tally;
+    // A "no way out" verdict being checked: alive until this tick = false alarm.
+    int g_doomUntil = -1;
+    GJBaseGameLayer* g_doomLayer = nullptr;
 
     void flushTally(bool force) {
         auto& t = g_tally;
@@ -260,10 +267,12 @@ namespace {
         for (auto const& [m, n] : t.byMode) modes += fmt::format(" {}={}", m, n);
         log::info("PIB summary: {} inputs decided (sent as you pressed {}, held {} by {:.1f} ticks on average, "
             "look-ahead ran out of time on {}); decision time avg {} us, max {} us; held re-checks skipped for "
-            "lack of time {}, unanswered {}; rescue releases {}; by mode:{}",
+            "lack of time {}, unanswered {}; rescue releases {}; look-ahead steps avg {} max {}; "
+            "judged 'no way out' {} (of which far away and ignored {}), then you survived {}, died {}; by mode:{}",
             t.decisions, t.sentNow, t.held, t.held ? double(t.heldTicks) / t.held : 0.0, t.outOfTime,
             t.decisions ? t.totalUs / t.decisions : 0, t.maxUs, t.recheckSkipped, t.recheckUnknown,
-            t.rescues, modes);
+            t.rescues, t.decisions ? t.stepsTotal / t.decisions : 0, t.stepsMax, t.doomed, t.doomedFar,
+            t.doomedSurvived, t.doomedDied, modes);
         t = Tally{};
         t.lastLogTick = g_tick;
     }
@@ -280,6 +289,15 @@ namespace {
     // (blue on the Debug Graph). Otherwise your timing wins.
     constexpr int kTightGap = 8;
     constexpr int kAlmostWall = 8;
+    // v2.1.16 (Nathan: wave "takes over for you" in open space). The look-ahead
+    // can only prove "no way out" when the crash is close; far away it
+    // misses timings, and the Dec 15 log shows holds of 50-116 ticks from
+    // verdicts like that. So: a wave input is never moved by more than
+    // kWaveMaxHold ticks, and a "no way out" farther than kTrustedDoom ticks
+    // is not acted on (your timing wins).
+    constexpr int kWaveMaxHold = 12;
+    constexpr int kTrustedDoom = 28;
+    constexpr int kRescueNear = 24;
 
     struct OneGo { int first = -1; int width = 0; bool tight = false; };
 
@@ -474,6 +492,8 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         t.totalUs += us;
         t.maxUs = std::max<long long>(t.maxUs, us);
         t.byMode[modeName(p)]++;
+        t.stepsTotal += sim::steps;
+        t.stepsMax = std::max<long long>(t.stepsMax, sim::steps);
         if (sim::timedOut || sim::Clock::now() > sim::hardDeadline) ++t.outOfTime;
         if (b.pending) { ++t.held; t.heldTicks += b.recheck ? 0 : b.wait; }
         else ++t.sentNow;
@@ -571,9 +591,14 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             return send(idx, target);
         }
         if (s0 == Res::Yes && room0 == kSurvived) return send(idx, target); // gets through on its own: your timing
+        if (s0 == Res::No && room0 != kSurvived && room0 > kTrustedDoom) {
+            ++g_tally.doomedFar;
+            note(fmt::format("{} {} sent now: the crash is {} ticks away, too far to be sure nothing saves you", modeName(p), what, room0));
+            return send(idx, target);
+        }
 
         auto endOf = [&](int d, int room) { return room == kSurvived ? INT_MAX : d + room; };
-        int maxD = std::min(window, e.baseEnd);
+        int maxD = std::min({window, e.baseEnd, kWaveMaxHold});
         std::string why0;
         auto why = [&] {
             if (debugGraph() && why0.empty()) {
@@ -602,6 +627,9 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             }
             if (best < 0) {
                 note(fmt::format("{} {} sent now: no tick in the window survives; {}", modeName(p), what, why()));
+                ++g_tally.doomed;
+                g_doomUntil = g_tick + horizonFor(p);
+                g_doomLayer = this;
                 return send(idx, target);
             }
             note(fmt::format("{} {} held {} tick(s): now would kill you; {}", modeName(p), what, best, why()));
@@ -631,7 +659,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         }
 
         // Dark green: survives only with more inputs soon.
-        int scanEnd = std::min(window + kTightGap + 1, e.baseEnd);
+        int scanEnd = std::min(maxD + kTightGap + 1, e.baseEnd);
         std::map<int, int> rooms;
         auto roomAt = [&](int t) {
             auto it = rooms.find(t);
@@ -682,6 +710,8 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 int keepRoom = e.room(0, true);
                 if (keepRoom == kSurvived) {
                     b.holdOkUntil = g_tick + 8; // holding is safe for now; look again soon
+                } else if (keepRoom > kRescueNear) {
+                    b.holdOkUntil = g_tick + 4; // too far to be sure; you can still let go yourself
                 } else if (keepRoom >= 0) {
                     int relRoom = e.room(0, false);
                     if (relRoom == kSurvived) {
@@ -742,6 +772,10 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         syncLayer();
         ++g_tick;
+        if (g_doomUntil >= 0 && g_tick >= g_doomUntil) {
+            if (g_doomLayer == this) ++g_tally.doomedSurvived;
+            g_doomUntil = -1;
+        }
         g_inOurCmd = true;
         if (debugGraph() && g_settingsLogged != this) {
             g_settingsLogged = this;
@@ -1218,6 +1252,7 @@ class $modify(PIBPlayLayer, PlayLayer) {
     }
 
     void resetLevel() {
+        if (g_doomUntil >= 0) { ++g_tally.doomedDied; g_doomUntil = -1; }
         flushTally(true);
         clearState();
         PlayLayer::resetLevel();

@@ -1,3 +1,10 @@
+# v2.1.16
+- Wave "takes over for you" (Nathan, Dec 16). His Dec 15 log had wave inputs held 50-116 ticks (up to half a second) because the look-ahead said "no way out now" when the crash was 60-120 ticks away. Far-off verdicts like that are the least reliable (the search only tries a limited set of follow-up timings), and the player had in fact lived through almost all of them.
+  - A wave input is never moved by more than 12 ticks (about 50 ms), whatever the Buffer Window says.
+  - "No way out" is only acted on when the crash is within 28 ticks. Farther away, your timing wins.
+  - Rescue releases (robot, ship, wave, dashes) only when holding would crash within 24 ticks; before, one fired with the crash 51 ticks away.
+- Log summary now also counts, for every "no way out" verdict, whether you really lived through the next look-ahead (false alarms) or died, plus look-ahead steps per decision. Next round of logs will tell how often the look-ahead is wrong.
+
 # v2.1.15
 - Spider: the hidden player no longer presses an already-held button when it starts or rewinds. Nathan's Dec 15 log showed the spider prediction leaving your path 1-2 ticks after almost every input (15 of 22 matched with the old method, 21 of 22 when starting held without a press). In a spider that second press made it teleport again, so every "first tick you can be saved from" in spider parts was judged from a wrong path. Other modes are unchanged.
 
