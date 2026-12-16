@@ -28,6 +28,31 @@
 
 using namespace geode::prelude;
 
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
+
+// Cheap cycle counters for the look-ahead (v2.1.30): where does a decision's
+// time go? Always on; each scope costs two rdtsc reads (~10 ns).
+namespace prof {
+    enum Cat { Step, Save, Load, Key, Maps, kCats };
+    inline char const* const names[kCats] = {"step", "save", "load", "hash", "maps"};
+    inline unsigned long long cyc[kCats] = {}, cnt[kCats] = {};
+    inline unsigned long long rd() {
+#if defined(_MSC_VER)
+        return __rdtsc();
+#else
+        return std::chrono::steady_clock::now().time_since_epoch().count();
+#endif
+    }
+    struct Scope {
+        Cat c; unsigned long long t0;
+        explicit Scope(Cat c) : c(c), t0(rd()) {}
+        ~Scope() { cyc[c] += rd() - t0; ++cnt[c]; }
+    };
+    inline void reset() { for (int i = 0; i < kCats; ++i) cyc[i] = cnt[i] = 0; }
+}
+
 namespace sim {
     inline constexpr int kSurvived = INT_MAX;
 
@@ -336,6 +361,7 @@ namespace look {
     }
 
     inline void save(Snap& s) {
+        prof::Scope _p(prof::Save);
         if (!s.cp) {
             s.cp = new PlayerCheckpoint(); // starts with one reference, ours
             if (!s.cp->init()) { s.cp->release(); s.cp = nullptr; return; }
@@ -352,6 +378,7 @@ namespace look {
     }
 
     inline void load(Snap const& s) {
+        prof::Scope _p(prof::Load);
         auto* p = sim::player;
         // In the editor the game has no PlayLayer, and loading a checkpoint
         // in any mode but cube reads it (crash, v2.1.7). Lend it the editor
@@ -393,8 +420,11 @@ namespace look {
         setButton(want);
         sim::beginTick(sim::player);
         sim::player->m_maybeIsColliding = false;
-        sim::player->update(sim::stepDt);
-        sim::owner->checkCollisions(sim::player, sim::stepDt, false);
+        {
+            prof::Scope _p(prof::Step);
+            sim::player->update(sim::stepDt);
+            sim::owner->checkCollisions(sim::player, sim::stepDt, false);
+        }
         // The hidden player isn't a PlayLayer player, so when it hits a wall,
         // a block's side or gets squeezed, the game doesn't destroy it: it
         // only sets this flag (the editor's "took damage" flash). v2.1.6 and
@@ -428,6 +458,7 @@ namespace look {
 
     // Everything that decides the hidden player's future on tick t.
     inline uint64_t stateKey(int t) {
+        prof::Scope _p(prof::Key);
         auto* p = sim::player;
         uint64_t h = 0xcbf29ce484222325ull;
         auto mix = [&](uint64_t v) { h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2); };
@@ -463,6 +494,7 @@ namespace look {
     // up in the same place by different routes (wave: the same number of ups
     // and downs, in another order) merge despite float rounding.
     inline uint64_t dpKey(int t) {
+        prof::Scope _p(prof::Key);
         auto* p = sim::player;
         uint64_t h = 0xcbf29ce484222325ull;
         auto mix = [&](uint64_t v) { h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2); };
@@ -621,7 +653,8 @@ namespace look {
             bool held = heldNow;
             for (int u = t; u < end; ++u) {
                 uint64_t k = stateKey(u);
-                auto it = runEnd.find(k);
+                auto it = runEnd.end();
+                { prof::Scope _m(prof::Maps); it = runEnd.find(k); }
                 if (it != runEnd.end()) {
                     int dd = it->second.death;
                     if (dd != kSurvived) { death = dd < end ? dd : kSurvived; break; }
@@ -633,7 +666,7 @@ namespace look {
                 if (st == St::Timeout) { cut = true; return -1; }
                 if (st == St::Unknown) break;
             }
-            for (auto k : keys) runEnd[k] = {death, end};
+            { prof::Scope _m(prof::Maps); for (auto k : keys) runEnd[k] = {death, end}; }
             return death;
         }
 
@@ -647,7 +680,8 @@ namespace look {
             for (int u = t0; u < end; ++u) {
                 uint64_t k = stateKey(u);
                 uint64_t mk = memoKey(k, last, u);
-                auto it = memo.find(mk);
+                auto it = memo.end();
+                { prof::Scope _m(prof::Maps); it = memo.find(mk); }
                 bool valid = it != memo.end() && (it->second.best == kSurvived
                     ? it->second.reach >= end
                     : (it->second.depth >= depthLeft && it->second.reach <= end));
@@ -664,7 +698,7 @@ namespace look {
                 if (st == St::Unknown) break;
                 if (touchingOrb()) orbs.push_back(u);
             }
-            if (!cut) for (auto k : plain) runEnd[k] = {s, end};
+            if (!cut) { prof::Scope _m(prof::Maps); for (auto k : plain) runEnd[k] = {s, end}; }
             if (tail == kSurvived || (tail < 0 && s == kSurvived)) {
                 for (auto mk : keys) memo[mk] = {kSurvived, kSurvived, depthLeft, end};
                 return kSurvived;

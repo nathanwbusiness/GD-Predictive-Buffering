@@ -312,6 +312,27 @@ namespace {
             t.rescues, t.decisions ? t.stepsTotal / t.decisions : 0, t.stepsMax, t.doomed, t.doomedFar,
             t.doomedSurvived, t.doomedDied, t.dpExactNo, t.dpOverrides, t.dpUnsure,
             t.reachHeld, t.reachDoomed, t.reachUnsure, t.oneGoHeld, t.dashHeld, t.slackHeld, t.slackSent, t.slackUnsure, t.slackFar, modes);
+        // v2.1.30: where the look-ahead's time went (cycle counters, scaled
+        // to real time against the wall clock over the same stretch).
+        {
+            static auto wall0 = sim::Clock::now();
+            static unsigned long long cyc0 = prof::rd();
+            static bool first = true;
+            if (first) { first = false; prof::reset(); wall0 = sim::Clock::now(); cyc0 = prof::rd(); }
+            double wallNs = std::chrono::duration<double, std::nano>(sim::Clock::now() - wall0).count();
+            double perCyc = (prof::rd() - cyc0) > 0 ? wallNs / double(prof::rd() - cyc0) : 0.0;
+            std::string pr;
+            double sumUs = 0;
+            for (int i = 0; i < prof::kCats; ++i) {
+                double us = prof::cyc[i] * perCyc / 1000.0;
+                sumUs += us;
+                pr += fmt::format(" {} {:.0f} us in {} calls ({:.0f} ns each);", prof::names[i], us, prof::cnt[i],
+                    prof::cnt[i] ? prof::cyc[i] * perCyc / prof::cnt[i] : 0.0);
+            }
+            log::info("PIB profile (all look-ahead incl. debug graph and re-checks; input decisions alone took {} us):{} total counted {:.0f} us",
+                t.totalUs, pr, sumUs);
+            prof::reset();
+        }
         t = Tally{};
         t.lastLogTick = g_tick;
     }
