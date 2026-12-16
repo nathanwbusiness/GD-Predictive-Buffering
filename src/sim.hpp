@@ -35,8 +35,8 @@ using namespace geode::prelude;
 // Cheap cycle counters for the look-ahead (v2.1.30): where does a decision's
 // time go? Always on; each scope costs two rdtsc reads (~10 ns).
 namespace prof {
-    enum Cat { Step, Save, Load, Key, Maps, kCats };
-    inline char const* const names[kCats] = {"step", "save", "load", "hash", "maps"};
+    enum Cat { Step, Save, Load, Key, Maps, StepUpd, StepCol, LdCp, LdExtra, LdRest, SvCp, SvExtra, kCats };
+    inline char const* const names[kCats] = {"step", "save", "load", "hash", "maps", "  of step: update", "  of step: checkCollisions", "  of load: loadFromCheckpoint", "  of load: extras put", "  of load: logs+rings", "  of save: saveToCheckpoint", "  of save: extras grab"};
     inline unsigned long long cyc[kCats] = {}, cnt[kCats] = {};
     inline unsigned long long rd() {
 #if defined(_MSC_VER)
@@ -367,9 +367,9 @@ namespace look {
             if (!s.cp->init()) { s.cp->release(); s.cp = nullptr; return; }
         }
         auto* p = sim::player;
-        p->saveToCheckpoint(s.cp);
+        { prof::Scope _a(prof::SvCp); p->saveToCheckpoint(s.cp); }
         s.held = heldNow;
-        s.ex.grab(p);
+        { prof::Scope _b(prof::SvExtra); s.ex.grab(p); }
         s.used = sim::used.size();
         s.rings = sim::ringUses.size();
         s.touching.clear();
@@ -386,7 +386,7 @@ namespace look {
         auto* gm = GameManager::get();
         bool lend = gm && !gm->m_playLayer && sim::owner;
         if (lend) gm->m_playLayer = reinterpret_cast<PlayLayer*>(sim::owner);
-        p->loadFromCheckpoint(s.cp);
+        { prof::Scope _a(prof::LdCp); p->loadFromCheckpoint(s.cp); }
         if (lend) gm->m_playLayer = nullptr;
         p->m_maybeIsColliding = false;
         p->m_isDead = false;
@@ -396,7 +396,8 @@ namespace look {
         // orb or jump that you never did.)
         p->m_holdingButtons[static_cast<int>(PlayerButton::Jump)] = s.held;
         heldNow = s.held;
-        s.ex.put(p);
+        { prof::Scope _b(prof::LdExtra); s.ex.put(p); }
+        prof::Scope _c(prof::LdRest);
         sim::clearLogs(p);
         sim::used.resize(s.used);
         sim::ringUses.resize(s.rings);
@@ -422,8 +423,8 @@ namespace look {
         sim::player->m_maybeIsColliding = false;
         {
             prof::Scope _p(prof::Step);
-            sim::player->update(sim::stepDt);
-            sim::owner->checkCollisions(sim::player, sim::stepDt, false);
+            { prof::Scope _u(prof::StepUpd); sim::player->update(sim::stepDt); }
+            { prof::Scope _c(prof::StepCol); sim::owner->checkCollisions(sim::player, sim::stepDt, false); }
         }
         // The hidden player isn't a PlayLayer player, so when it hits a wall,
         // a block's side or gets squeezed, the game doesn't destroy it: it

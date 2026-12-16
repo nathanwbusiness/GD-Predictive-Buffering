@@ -325,7 +325,7 @@ namespace {
             double sumUs = 0;
             for (int i = 0; i < prof::kCats; ++i) {
                 double us = prof::cyc[i] * perCyc / 1000.0;
-                sumUs += us;
+                if (i < 5) sumUs += us;
                 pr += fmt::format(" {} {:.0f} us in {} calls ({:.0f} ns each);", prof::names[i], us, prof::cnt[i],
                     prof::cnt[i] ? prof::cyc[i] * perCyc / prof::cnt[i] : 0.0);
             }
