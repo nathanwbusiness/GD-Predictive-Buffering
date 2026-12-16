@@ -1,3 +1,7 @@
+# v2.1.19
+- Wave: exact "can you be saved" search for tight spaces (the local version of Nathan's learn-the-level idea). When the quick search says there's no way out, the mod now runs an exact one over the next 30 ticks: every tick the button may be held or let go, paths that end up in the same spot merge, and it asks if any path lives. Three outcomes: it finds a way out (the quick search was wrong; your timing stands), it proves there is none (then the mod looks for the earliest tick within 12 where a way out exists, and holds your input to it), or it can't be sure (too many different paths, as in open space, or out of time; your timing stands). So the mod only moves a wave input when it has proof, and open space never takes over.
+- The log summary shows how often each outcome happened.
+
 # v2.1.18
 - Pointless-click rule (v2.1.12) only applies when the click-now path would hit something within 12 ticks. In the Dec 15 log it delayed six clicks in a row by 16 ticks at the level start, in open space. Three reviewers voted on the wave changes: caps and ignoring far-off "no way out" passed 2-1 each; removing this rule outright failed 1-2, and "only when the obstacle is near" was the fix two of them proposed. Per-mode switches failed 0-3.
 

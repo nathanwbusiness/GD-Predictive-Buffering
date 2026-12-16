@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <chrono>
 #include <climits>
+#include <cmath>
 #include <cstring>
 #include <unordered_map>
 #include <unordered_set>
@@ -240,9 +241,16 @@ namespace look {
         return v[i];
     }
 
+    // Frontier buffers for the exact wave search (Engine::dp).
+    inline std::vector<Snap> dpCur, dpNxt, dpPool;
+
     inline void releaseSnaps() {
         for (auto& v : levels) for (auto& s : v) if (s.cp) s.cp->release();
         levels.clear();
+        for (auto* v : {&dpCur, &dpNxt, &dpPool}) {
+            for (auto& s : *v) if (s.cp) s.cp->release();
+            v->clear();
+        }
     }
 
     inline void save(Snap& s) {
@@ -372,6 +380,26 @@ namespace look {
         mix(p->m_touchingRings ? p->m_touchingRings->count() : 0);
         mix(p->m_usedRings.size());
         for (auto* o : sim::used) mix(reinterpret_cast<uintptr_t>(o));
+        return h;
+    }
+
+    // Like stateKey, but positions are rounded to 1/8 unit, so paths that end
+    // up in the same place by different routes (wave: the same number of ups
+    // and downs, in another order) merge despite float rounding.
+    inline uint64_t dpKey(int t) {
+        auto* p = sim::player;
+        uint64_t h = 0xcbf29ce484222325ull;
+        auto mix = [&](uint64_t v) { h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2); };
+        auto q = [](double v) { return static_cast<uint64_t>(static_cast<int64_t>(std::llround(v * 8.0))); };
+        mix(static_cast<uint64_t>(t));
+        mix(q(p->m_position.x));
+        mix(q(p->m_position.y));
+        mix(q(p->m_yVelocity));
+        uint64_t f = 0;
+        int i = 0;
+        for (bool b : {heldNow, p->m_isOnGround, p->m_isUpsideDown, p->m_isOnSlope, p->m_isDashing, p->m_touchingGround})
+            f |= static_cast<uint64_t>(b) << i++;
+        mix(f);
         return h;
     }
 
@@ -637,6 +665,72 @@ namespace look {
                 }
             }
             return best;
+        }
+
+        // Exact search for wave (v2.1.19). From the input on tick d, every
+        // tick the button may be held or let go (all of them, not a few
+        // chosen timings), paths that end up in the same spot merge, and the
+        // answer is whether any path lives `H` more ticks. Yes is always
+        // sound. No is only given when no path was ever thrown away, so it's
+        // exact too; otherwise (too many different paths, as in open space,
+        // or out of time) the answer is Unknown, and the caller must not act
+        // on it. With abortOnPrune it gives up as soon as it would have to
+        // throw paths away.
+        Res dp(int d, bool target, int H, size_t cap, bool abortOnPrune) {
+            if (!has(d)) return Res::No;
+            cut = false;
+            if (sim::overBudget()) return Res::Unknown;
+            int t0 = startAt(d, target, false);
+            if (t0 < 0) return cut ? Res::Unknown : Res::No;
+            if (dpCur.size() < cap) dpCur.resize(cap);
+            if (dpNxt.size() < cap) dpNxt.resize(cap);
+            if (dpPool.size() < cap * 2) dpPool.resize(cap * 2);
+            save(dpCur[0]);
+            if (!dpCur[0].cp) return Res::Unknown;
+            size_t n = 1;
+            bool pruned = false;
+            std::vector<uint64_t> seen;
+            std::vector<std::pair<double, size_t>> ys;
+            for (int k = 0; k < H; ++k) {
+                int u = t0 + k;
+                size_t m = 0;
+                seen.clear();
+                ys.clear();
+                for (size_t i = 0; i < n; ++i) {
+                    for (int w = 0; w < 2; ++w) {
+                        if (sim::overBudget()) return Res::Unknown;
+                        load(dpCur[i]);
+                        St st = step(w != 0, u);
+                        if (st == St::Timeout) return Res::Unknown;
+                        if (st == St::Unknown) return Res::Yes; // reached something we don't simulate
+                        if (st == St::Died) continue;
+                        uint64_t key = dpKey(u + 1);
+                        if (std::find(seen.begin(), seen.end(), key) != seen.end()) continue;
+                        save(dpPool[m]);
+                        if (!dpPool[m].cp) return Res::Unknown;
+                        seen.push_back(key);
+                        ys.push_back({sim::player->m_position.y, m});
+                        ++m;
+                    }
+                }
+                if (m == 0) return pruned ? Res::Unknown : Res::No;
+                if (m > cap) {
+                    pruned = true;
+                    if (abortOnPrune) return Res::Unknown;
+                    // keep a spread of heights, extremes included
+                    std::sort(ys.begin(), ys.end());
+                    for (size_t j = 0; j < cap; ++j) {
+                        size_t pick = cap > 1 ? j * (m - 1) / (cap - 1) : 0;
+                        std::swap(dpNxt[j], dpPool[ys[pick].second]);
+                    }
+                    n = cap;
+                } else {
+                    for (size_t j = 0; j < m; ++j) std::swap(dpNxt[j], dpPool[j]);
+                    n = m;
+                }
+                std::swap(dpCur, dpNxt);
+            }
+            return Res::Yes;
         }
 
         bool has(int d) const { return ok && d >= 0 && d <= baseEnd; }

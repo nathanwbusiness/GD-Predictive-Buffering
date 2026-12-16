@@ -249,6 +249,7 @@ namespace {
         // "No way out" verdicts that were sent through, checked against what
         // really happened: did you live through the whole look-ahead?
         int doomed = 0, doomedSurvived = 0, doomedDied = 0, doomedFar = 0;
+        int dpOverrides = 0, dpUnsure = 0, dpExactNo = 0; // wave: exact search vs the quick one
         std::map<std::string, int> byMode;
         int lastLogTick = 0;
     };
@@ -266,11 +267,12 @@ namespace {
         log::info("PIB summary: {} inputs decided (sent as you pressed {}, held {} by {:.1f} ticks on average, "
             "look-ahead ran out of time on {}); decision time avg {} us, max {} us; held re-checks skipped for "
             "lack of time {}, unanswered {}; rescue releases {}; look-ahead steps avg {} max {}; "
-            "judged 'no way out' {} (of which far away and ignored {}), then you survived {}, died {}; by mode:{}",
+            "judged 'no way out' {} (of which far away and ignored {}), then you survived {}, died {}; "
+            "exact search: said no way out {}, found a way where the quick one said none {}, unsure {}; by mode:{}",
             t.decisions, t.sentNow, t.held, t.held ? double(t.heldTicks) / t.held : 0.0, t.outOfTime,
             t.decisions ? t.totalUs / t.decisions : 0, t.maxUs, t.recheckSkipped, t.recheckUnknown,
             t.rescues, t.decisions ? t.stepsTotal / t.decisions : 0, t.stepsMax, t.doomed, t.doomedFar,
-            t.doomedSurvived, t.doomedDied, modes);
+            t.doomedSurvived, t.doomedDied, t.dpExactNo, t.dpOverrides, t.dpUnsure, modes);
         t = Tally{};
         t.lastLogTick = g_tick;
     }
@@ -295,6 +297,8 @@ namespace {
     // is not acted on (your timing wins).
     constexpr int kWaveMaxHold = 12;
     constexpr int kTrustedDoom = 28;
+    constexpr int kDpHorizon = 30;   // exact search: ticks to live after the input
+    constexpr size_t kDpCap = 16;    // exact search: different paths kept per tick
 
     struct OneGo { int first = -1; int width = 0; bool tight = false; };
 
@@ -605,25 +609,36 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             return why0;
         };
 
+        // v2.1.19: "no way out" is only acted on when the exact search agrees
+        // (every timing, every tick, paths merged). If it finds a way out, the
+        // quick search was wrong. If it can't be sure (open space has far too
+        // many paths, or out of time), your timing wins.
         if (s0 == Res::No) {
-            // Saving you from death: the tick that lasts longest and can be saved.
-            struct Cand { int d; int end; };
-            std::vector<Cand> cands;
-            for (int d = 1; d <= maxD; ++d) {
-                if (sim::overBudget()) break;
-                int r = e.room(d, target);
-                if (r < 0) break;
-                cands.push_back({d, endOf(d, r)});
+            Res x = e.dp(0, target, kDpHorizon, kDpCap, true);
+            if (x == Res::Yes) {
+                ++g_tally.dpOverrides;
+                note(fmt::format("{} {}: the quick search said no way out, the exact one found one; your timing stands", modeName(p), what));
+                s0 = Res::Yes;
+            } else if (x == Res::Unknown) {
+                ++g_tally.dpUnsure;
+                note(fmt::format("{} {} sent now: can't be sure there's no way out (crash in {} ticks)", modeName(p), what, room0));
+                return send(idx, target);
+            } else {
+                ++g_tally.dpExactNo;
             }
-            std::stable_sort(cands.begin(), cands.end(), [](Cand const& a, Cand const& c) { return a.end > c.end; });
+        }
+
+        if (s0 == Res::No) {
+            // Exactly doomed on your timing: the earliest tick within a few
+            // ticks where the exact search finds a way out.
             int best = -1;
-            for (auto const& c : cands) {
-                Res r = e.savable(c.d, target);
-                if (r == Res::Yes) { best = c.d; break; }
+            for (int d = 1; d <= maxD; ++d) {
+                Res r = e.dp(d, target, kDpHorizon, kDpCap, false);
+                if (r == Res::Yes) { best = d; break; }
                 if (r == Res::Unknown) break;
             }
             if (best < 0) {
-                note(fmt::format("{} {} sent now: no tick in the window survives; {}", modeName(p), what, why()));
+                note(fmt::format("{} {} sent now: no tick within {} ticks survives; {}", modeName(p), what, maxD, why()));
                 ++g_tally.doomed;
                 g_doomUntil = g_tick + horizonFor(p);
                 g_doomLayer = this;
