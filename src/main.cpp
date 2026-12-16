@@ -649,8 +649,13 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                         what, at, found > 0 ? std::string("the whole look-ahead") : fmt::format("{} ticks", bestRoom), room0));
                     return hold(idx, target, at, false);
                 }
-                note(fmt::format("wave {}: no tick in {} ticks lasts long enough (now {}, best {} at +{})",
-                    what, std::min(fullWindow, e.baseEnd), room0, bestRoom, bestD));
+                std::string killer;
+                if (room0 != kSurvived && !sim::overBudget()) {
+                    e.trace(0, target, e.horizon);
+                    killer = deathInfo();
+                }
+                note(fmt::format("wave {}: no tick in {} ticks lasts long enough (now {}, best {} at +{}){}",
+                    what, std::min(fullWindow, e.baseEnd), room0, bestRoom, bestD, killer));
             }
             // v2.1.20 (replaces the older wave rules): compare how much room
             // each timing in the window leaves you. Hold your input only to

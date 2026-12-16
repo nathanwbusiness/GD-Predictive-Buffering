@@ -1,3 +1,6 @@
+# v2.1.24
+- Log only: when no wave tick qualifies, the note now names the object (or wall) the hidden player crashes into, and where. Nathan's v2.1.23 wave test 1 log showed nearly every death came right after a click whose hold crashes about 43-48 ticks later with no better tick; this shows what it crashes into.
+
 # v2.1.23
 - Wave test 1 (Nathan: clicking all through the window mostly died, sometimes lived). His log showed the v2.1.21 rule only held a click when one input survives the whole 0.6 s look-ahead; at the end of the corridor, holding on crashes anyway, so for most clicks no tick qualified and the click went through as pressed. Now it also takes the tick where one held input lasts longest, if that is at least 36 ticks and at least 16 more than your own timing (spam sections never have a single hold that long, so they're left alone). It also now looks at early clicks whose crash is more than 48 ticks away, as long as the stretch is tight (the exact search finds only a few ways through). The debug log says why when no tick qualifies.
 
