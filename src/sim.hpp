@@ -881,6 +881,118 @@ namespace look {
             return true;
         }
 
+        // Reach (v2.1.28): for every tick d in 0..W at once, is there ANY
+        // way to stay alive (holding or letting go on every tick after the
+        // input) until tick W + H? Like slack(), all timings share one
+        // search and paths that end up in the same spot merge. H is long
+        // (0.4 s), so a timing that survives the next gap but leads into a
+        // dead end at the one after it counts as lost, not "fine with more
+        // clicks" (Nathan, Dénouement: only one release timing reaches the
+        // next clicks). When the paths are too many to keep, a spread of
+        // heights is kept and the timings that only lived on in the dropped
+        // paths become Unknown, never No. With needZero, it gives up as soon
+        // as tick 0's answer can no longer be a sound No.
+        struct Bits {
+            uint64_t w[2] = {0, 0};
+            void set(int d) { w[d >> 6] |= 1ull << (d & 63); }
+            bool test(int d) const { return (w[d >> 6] >> (d & 63)) & 1ull; }
+            Bits& operator|=(Bits const& o) { w[0] |= o.w[0]; w[1] |= o.w[1]; return *this; }
+            bool any() const { return w[0] || w[1]; }
+        };
+        std::vector<Bits> reachCur, reachPool;
+
+        bool reach(bool target, int W, int H, size_t cap, bool needZero, std::vector<Res>& out, int* deadBy = nullptr) {
+            W = std::min({W, baseEnd, 127});
+            out.clear();
+            if (W < 0) return false;
+            cut = false;
+            if (sim::overBudget()) return false;
+            size_t poolN = cap * 2 + 2;
+            if (dpCur.size() < cap + 1) dpCur.resize(cap + 1);
+            if (dpPool.size() < poolN) dpPool.resize(poolN);
+            reachCur.assign(cap + 1, Bits{});
+            reachPool.assign(poolN, Bits{});
+            Bits lost, escaped, alive;
+            size_t n = 0;
+            int T = W + H;
+            std::vector<std::pair<uint64_t, size_t>> seen;
+            std::vector<std::pair<double, size_t>> ys;
+            for (int t = 0; t < T; ++t) {
+                size_t m = 0;
+                seen.clear();
+                ys.clear();
+                auto add = [&](Bits const& mask) {
+                    uint64_t key = dpKey(t + 1);
+                    for (auto& pr : seen) {
+                        if (pr.first == key) { reachPool[pr.second] |= mask; return true; }
+                    }
+                    if (m >= poolN) return false;
+                    save(dpPool[m]);
+                    if (!dpPool[m].cp) return false;
+                    reachPool[m] = mask;
+                    seen.push_back({key, m});
+                    ys.push_back({sim::player->getPosition().y, m});
+                    ++m;
+                    return true;
+                };
+                for (size_t i = 0; i < n; ++i) {
+                    for (int w = 0; w < 2; ++w) {
+                        if (sim::overBudget()) return false;
+                        load(dpCur[i]);
+                        St st = step(w != 0, t);
+                        if (st == St::Timeout) return false;
+                        if (st == St::Unknown) { escaped |= reachCur[i]; continue; } // reached something we don't simulate
+                        if (st == St::Died) continue;
+                        if (!add(reachCur[i])) return false;
+                    }
+                }
+                if (t <= W && has(t)) {
+                    if (sim::overBudget()) return false;
+                    load(levels[0][t]);
+                    St st = step(target, t);
+                    Bits one; one.set(t);
+                    if (st == St::Timeout) return false;
+                    if (st == St::Unknown) escaped |= one;
+                    else if (st == St::Alive && !add(one)) return false;
+                }
+                if (m > cap) {
+                    // keep a spread of heights, extremes included
+                    std::sort(ys.begin(), ys.end());
+                    std::vector<char> keep(m, 0);
+                    for (size_t j = 0; j < cap; ++j) keep[ys[cap > 1 ? j * (m - 1) / (cap - 1) : 0].second] = 1;
+                    size_t k = 0;
+                    for (size_t j = 0; j < m; ++j) {
+                        if (!keep[j]) { lost |= reachPool[j]; continue; }
+                        std::swap(dpCur[k], dpPool[j]);
+                        reachCur[k] = reachPool[j];
+                        ++k;
+                    }
+                    n = k;
+                    if (needZero && lost.test(0)) return false;
+                } else {
+                    for (size_t j = 0; j < m; ++j) {
+                        std::swap(dpCur[j], dpPool[j]);
+                        reachCur[j] = reachPool[j];
+                    }
+                    n = m;
+                }
+                if (deadBy) {
+                    Bits now = escaped;
+                    for (size_t j = 0; j < n; ++j) now |= reachCur[j];
+                    if (!now.test(0) && *deadBy < 0 && t >= 0) *deadBy = t;
+                }
+                if (n == 0 && t >= W) break; // nothing alive and no more inputs to add
+            }
+            alive = escaped;
+            for (size_t j = 0; j < n; ++j) alive |= reachCur[j];
+            out.assign(W + 1, Res::No);
+            for (int d = 0; d <= W; ++d) {
+                if (alive.test(d)) out[d] = Res::Yes;
+                else if (lost.test(d) || !has(d)) out[d] = Res::Unknown;
+            }
+            return true;
+        }
+
         bool has(int d) const { return ok && d >= 0 && d <= baseEnd; }
 
         // How long you last (ticks after d) if the input lands on tick d and

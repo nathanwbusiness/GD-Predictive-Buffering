@@ -61,6 +61,7 @@ namespace {
     constexpr long long kDecideSoftUs = 5000, kDecideHardUs = 9000;   // per input
     constexpr long long kFrameUs = 4000;                                // per frame, for re-checks
     constexpr long long kDebugUs = 3000;                                // per frame, debug graph
+    constexpr long long kGraphReachUs = 10000;                          // debug graph, wave way-on search (every ~6 frames)
 
     // ---- settings ------------------------------------------------------------
     template <class T> T setting(char const* key) { return Mod::get()->getSettingValue<T>(key); }
@@ -109,6 +110,8 @@ namespace {
         std::unordered_map<int, int> room;       // green ticks: how long the input there lasts on its own
         std::unordered_set<int> blueChecked;
         std::unordered_set<int> green;
+        std::unordered_map<int, Res> reach;      // wave: is there a way on from a click there (0.4 s past the window)
+        int reachTick = -1000;
     };
     GraphCache g_graph;
 
@@ -207,6 +210,35 @@ namespace {
 
     // Releases matter (wave timing and rescue): wave, robot, ship, and any
     // mode while dashing.
+    // Debug log: the orbs you're touching, by color.
+    std::string orbsTouching(PlayerObject* p) {
+        std::string out;
+        auto* arr = p->m_touchingRings;
+        if (!arr) return out;
+        for (unsigned i = 0; i < arr->count(); ++i) {
+            auto* o = typeinfo_cast<GameObject*>(arr->objectAtIndex(i));
+            if (!o) continue;
+            char const* n = "orb";
+            switch (o->m_objectType) {
+                case GameObjectType::YellowJumpRing: n = "yellow orb"; break;
+                case GameObjectType::PinkJumpRing: n = "pink orb"; break;
+                case GameObjectType::GravityRing: n = "blue orb"; break;
+                case GameObjectType::GreenRing: n = "green orb"; break;
+                case GameObjectType::DropRing: n = "black orb"; break;
+                case GameObjectType::RedJumpRing: n = "red orb"; break;
+                case GameObjectType::DashRing: n = "dash orb"; break;
+                case GameObjectType::GravityDashRing: n = "pink dash orb"; break;
+                case GameObjectType::SpiderOrb: n = "spider orb"; break;
+                case GameObjectType::CustomRing: n = "custom orb"; break;
+                case GameObjectType::TeleportOrb: n = "teleport orb"; break;
+                default: break;
+            }
+            if (!out.empty()) out += " + ";
+            out += fmt::format("{} (id {}, at {:.0f},{:.0f})", n, o->m_objectID, o->getPositionX(), o->getPositionY());
+        }
+        return out;
+    }
+
     bool releaseMatters(PlayerObject* p) { return !cubeLike(p) || p->m_isDashing; }
 
     // Debug log: what killed the hidden player on its last traced run.
@@ -252,6 +284,7 @@ namespace {
         // really happened: did you live through the whole look-ahead?
         int doomed = 0, doomedSurvived = 0, doomedDied = 0, doomedFar = 0;
         int oneGoHeld = 0, dashHeld = 0;
+        int reachHeld = 0, reachDoomed = 0, reachUnsure = 0;
         int slackHeld = 0, slackSent = 0, slackUnsure = 0, slackFar = 0;
         int dpOverrides = 0, dpUnsure = 0, dpExactNo = 0; // wave: exact search vs the quick one
         std::map<std::string, int> byMode;
@@ -273,12 +306,12 @@ namespace {
             "lack of time {}, unanswered {}; rescue releases {}; look-ahead steps avg {} max {}; "
             "judged 'no way out' {} (of which far away and ignored {}), then you survived {}, died {}; "
             "exact search: said no way out {}, found a way where the quick one said none {}, unsure {}; "
-            "wave one-go held {}; dash releases held {}; wave slack: held {}, sent as pressed {}, unsure {}, crash too far {}; by mode:{}",
+            "wave dead-end check: held {}, no way found {}, unsure {}; wave one-go held {}; dash releases held {}; wave slack: held {}, sent as pressed {}, unsure {}, crash too far {}; by mode:{}",
             t.decisions, t.sentNow, t.held, t.held ? double(t.heldTicks) / t.held : 0.0, t.outOfTime,
             t.decisions ? t.totalUs / t.decisions : 0, t.maxUs, t.recheckSkipped, t.recheckUnknown,
             t.rescues, t.decisions ? t.stepsTotal / t.decisions : 0, t.stepsMax, t.doomed, t.doomedFar,
             t.doomedSurvived, t.doomedDied, t.dpExactNo, t.dpOverrides, t.dpUnsure,
-            t.oneGoHeld, t.dashHeld, t.slackHeld, t.slackSent, t.slackUnsure, t.slackFar, modes);
+            t.reachHeld, t.reachDoomed, t.reachUnsure, t.oneGoHeld, t.dashHeld, t.slackHeld, t.slackSent, t.slackUnsure, t.slackFar, modes);
         t = Tally{};
         t.lastLogTick = g_tick;
     }
@@ -310,7 +343,9 @@ namespace {
     constexpr size_t kSlackCap = 40;   // wave slack search: different paths kept per tick
     constexpr long long kWaveSoftUs = 20000, kWaveHardUs = 30000; // wave look-ahead time limits
     constexpr int kDpHorizon = 30;   // exact search: ticks to live after the input
-    constexpr size_t kDpCap = 16;    // exact search: different paths kept per tick
+    constexpr size_t kDpCap = 16;
+    constexpr int kReachH = 96;       // reach search: ticks to stay alive after the window (0.4 s)
+    constexpr size_t kReachCap = 48;  // reach search: different paths kept per tick    // exact search: different paths kept per tick
 
     struct OneGo { int first = -1; int width = 0; bool tight = false; };
 
@@ -385,7 +420,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     }
 
     void setGame(bool down, int idx) {
-        bool watch = idx == 0 && debugGraph() && applies(m_player1) && g_inLogged < 200;
+        bool watch = idx == 0 && debugGraph() && applies(m_player1) && g_inLogged < 600;
         if (watch) {
             if (g_in.active) flushInput();
             g_in = InputLog{};
@@ -571,6 +606,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         // nothing at all), then your own timing.
         auto plain = e.trace(0, e.startHeld, maxD + look::kNoEffectTicks + 1).pos;
         int yellow = -1;
+        std::string orbs = debugGraph() ? orbsTouching(p) : std::string();
         // v2.1.26: on an orb too (green orb, Dec 16), a click that would kill
         // you is held to the first tick you can be saved from. v2.1.25 sent
         // it if that tick needed more clicks after it; with the hidden player
@@ -582,8 +618,19 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             }
             Res r = e.savable(d, true, tap);
             if (r == Res::Yes) {
-                if (d == 0) return send(idx, true);
-                note(fmt::format("{} press held {} tick(s): first tick you can be saved from", modeName(p), d));
+                if (d == 0) {
+                    // v2.1.28 debug log for the green orb case: what a click
+                    // on an orb right now does on its own.
+                    if (debugGraph() && !orbs.empty() && !sim::overBudget()) {
+                        int hold = e.room(0, true, false), tp = e.room(0, true, true);
+                        auto s = [](int r) { return r == kSurvived ? std::string("the whole look-ahead") : fmt::format("{} ticks", r); };
+                        note(fmt::format("{} press on {} sent now: you can be saved from it (holding on lasts {}, a tap {}; you were at {:.0f},{:.0f})",
+                            modeName(p), orbs, s(hold), s(tp), p->getPositionX(), p->getPositionY()));
+                    }
+                    return send(idx, true);
+                }
+                note(fmt::format("{} press held {} tick(s): first tick you can be saved from{}", modeName(p), d,
+                    orbs.empty() ? std::string() : " (on " + orbs + ")"));
                 return hold(idx, true, d, true);
             }
             if (r == Res::Unknown) {
@@ -656,6 +703,34 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         }
         if (s0 == Res::Yes && room0 == kSurvived) return send(idx, target); // gets through on its own: your timing
         if (wave) {
+            // v2.1.28 (Nathan, Dénouement): an input can survive the next
+            // stretch and still lead into a dead end at the gap after it,
+            // where only one timing reaches the next clicks. If no way of
+            // clicking after your input stays alive for 0.4 s past the
+            // window, but an input a little later does, the input waits for
+            // the first such tick. Proven both ways: "dead end" only counts
+            // when no path was thrown away.
+            {
+                std::vector<Res> rc;
+                int deadAt = -1;
+                int W = std::min(fullWindow, e.baseEnd);
+                if (room0 != kSurvived && e.reach(target, W, kReachH, kReachCap, true, rc, &deadAt) && !rc.empty()) {
+                    if (rc[0] == Res::No) {
+                        int at = -1;
+                        for (int d = 1; d < static_cast<int>(rc.size()); ++d) if (rc[d] == Res::Yes) { at = d; break; }
+                        if (at > 0) {
+                            ++g_tally.reachHeld;
+                            note(fmt::format("wave {} held {} tick(s): from now every way on dies within {} ticks; from then on there's a way through",
+                                what, at, deadAt));
+                            return hold(idx, target, at, false);
+                        }
+                        ++g_tally.reachDoomed;
+                        note(fmt::format("wave {}: no tick in {} leads anywhere (every way on dies within {} ticks); rules below decide", what, W, deadAt));
+                    }
+                } else if (room0 != kSurvived) {
+                    ++g_tally.reachUnsure;
+                }
+            }
             // v2.1.21, Nathan's "wave test 1" goal: click early, hold all the
             // way, and survive. If your input now crashes soon (holding on),
             // the first tick in the Buffer Window where one input and no
@@ -1082,6 +1157,8 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             gc.room.clear();
             gc.blueChecked.clear();
             gc.green.clear();
+            gc.reach.clear();
+            gc.reachTick = -1000;
             gc.layer = this;
             gc.serial = g_inputSerial;
         }
@@ -1100,7 +1177,10 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                     gc.room.clear();
                     gc.blueChecked.clear();
                     gc.green.clear();
+                    gc.reach.clear();
+                    gc.reachTick = -1000;
                 }
+                std::erase_if(gc.reach, [](auto const& kv) { return kv.first < g_tick; });
                 std::erase_if(gc.color, [](auto const& kv) { return kv.first < g_tick; });
                 std::erase_if(gc.pos, [](auto const& kv) { return kv.first < g_tick; });
                 std::erase_if(gc.room, [](auto const& kv) { return kv.first < g_tick; });
@@ -1112,6 +1192,21 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 bool needPlain = false;
                 for (int d = 0; d <= n; ++d) if (!gc.color.count(g_tick + d)) needPlain = true;
                 if (needPlain) plain = e.trace(0, b.gdHeld, n + look::kNoEffectTicks + 1).pos;
+                // Wave: one search answers "is there a way on" for every dot
+                // (v2.1.28), re-run every ~6 frames for the dots that are new.
+                if (p->m_isDart) {
+                    bool missing = false;
+                    for (int d = 0; d <= n && !missing; ++d)
+                        if (!gc.color.count(g_tick + d) && !gc.reach.count(g_tick + d)) missing = true;
+                    if (missing && (gc.reach.empty() || g_tick - gc.reachTick >= 24)) {
+                        std::vector<Res> rc;
+                        sim::startClock(kGraphReachUs, kGraphReachUs + 2000);
+                        if (e.reach(target, n, kReachH, kReachCap, false, rc))
+                            for (int d = 0; d < static_cast<int>(rc.size()); ++d) gc.reach[g_tick + d] = rc[d];
+                        gc.reachTick = g_tick;
+                        sim::startClock(kDebugUs, kDebugUs + 1000);
+                    }
+                }
                 for (int d = 0; d <= n; ++d) {
                     int abs = g_tick + d;
                     gc.pos[abs] = e.basePos[d];
@@ -1130,7 +1225,14 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                         gc.green.insert(abs);
                         continue;
                     }
-                    Res r = p->m_isDart ? e.dp(d, target, kDpHorizon, kDpCap, false) : e.savable(d, target);
+                    Res r;
+                    if (p->m_isDart) {
+                        auto rr = gc.reach.find(abs);
+                        if (rr == gc.reach.end()) continue; // not searched yet: grey for now
+                        r = rr->second;
+                    } else {
+                        r = e.savable(d, target);
+                    }
                     if (r == Res::Yes) gc.color[abs] = {1.f, 0.55f, 0.1f, 0.95f};       // orange: lives only with more clicks
                     else if (r == Res::No) gc.color[abs] = {1.f, 0.15f, 0.15f, 0.95f};  // red: dead whatever you do
                     else gc.color[abs] = {0.55f, 0.55f, 0.55f, 0.7f};                    // grey: can't tell
@@ -1355,9 +1457,12 @@ class $modify(PIBPlayLayer, PlayLayer) {
             sim::died = true;
             return;
         }
-        if (debugGraph() && !sim::running && player == m_player1 && g_realDeathLogs++ < 100) {
-            log::info("PIB real death: object {} type {}", object ? object->m_objectID : -1,
-                object ? static_cast<int>(object->m_objectType) : -1);
+        // Only the first call per death (the game repeats it while you're
+        // dead, which filled the 100-line log budget with one spike).
+        if (debugGraph() && !sim::running && player == m_player1 && !player->m_isDead && g_realDeathLogs++ < 300) {
+            auto pos = player->getPosition();
+            log::info("PIB real death: object {} type {} at {:.0f},{:.0f} ({})", object ? object->m_objectID : -1,
+                object ? static_cast<int>(object->m_objectType) : -1, pos.x, pos.y, modeName(player));
         }
         PlayLayer::destroyPlayer(player, object);
     }
