@@ -130,7 +130,16 @@ namespace sim {
     X(m_lastSlopeSnapAtNearEdge) X(m_isCurrentSlopeTop) X(m_slopeSpeedBonus) X(m_slopeEndTime) \
     X(m_stateOnGround) X(m_stateBoostY) X(m_stateBoostX) X(m_stateNoWallPush) X(m_stateScale) \
     X(m_stateNoAutoJump) X(m_stateDartSlide) X(m_stateHitHead) X(m_stateFlipGravity) \
-    X(m_gravityMod) X(m_stateForce) X(m_stateForceVector)
+    X(m_gravityMod) X(m_stateForce) X(m_stateForceVector) \
+    X(m_gameModeChangedTime) X(m_lastGroundXDeltaTime) X(m_scaleXRelated2) X(m_scaleXRelated3) \
+    X(m_scaleXRelated4) X(m_collidingBetweenSteps) X(m_groundYVelocity) X(m_yVelocityRelated) \
+    X(m_maybeLastGroundObject) X(m_fallSpeed) X(m_decelerationRamp) X(m_collidingWithLeft) \
+    X(m_collidingWithRight) X(m_lastGroundedPos) X(m_slopeResnapped) X(m_wasTeleported) \
+    X(m_slopeJumpCount) X(m_slopeJumpResetTime) X(m_changedDirectionsTime) X(m_forcedSlopeSlide) \
+    X(m_isSliding) X(m_isOnIce) X(m_isMoving) X(m_forcedSlideLeft) X(m_forcedSlideRight) \
+    X(m_lastSlideLeft) X(m_slideSlopeAngle) X(m_lastRotation) X(m_platformerXVelocity) \
+    X(m_holdingRight) X(m_holdingLeft) X(m_leftPressedFirst) X(m_platformXMove) \
+    X(m_hasPlatformMomentum) X(m_platformMomentum) X(m_platformRideTime)
 
     struct Extras {
 #define PIB_X_DECL(f) decltype(PlayerObject::f) f{};
@@ -173,7 +182,7 @@ namespace sim {
         p->m_lastCollisionTop = -1;
         p->m_lastCollisionLeft = -1;
         p->m_lastCollisionRight = -1;
-        p->m_totalTime += stepDt;
+        p->m_totalTime += stepDt / 60.0; // seconds; stepDt is in 1/60 s units
     }
 
     inline void copyState(PlayerObject* real) {
@@ -423,8 +432,15 @@ namespace look {
         uint64_t h = 0xcbf29ce484222325ull;
         auto mix = [&](uint64_t v) { h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2); };
         mix(static_cast<uint64_t>(t));
-        mix(bitsOf(p->m_position.x));
-        mix(bitsOf(p->m_position.y));
+        // getPosition(), not m_position: the game only writes m_position
+        // once per frame, so in the hidden player it never moves. Keyed on
+        // it, every path with the same speed on the same tick counted as the
+        // same state, and one path's crash was copied onto all the others
+        // (v2.1.26 and earlier: wave test 1 only worked when the right tick
+        // happened to be the one that got simulated).
+        auto pos = p->getPosition();
+        mix(bitsOf(pos.x));
+        mix(bitsOf(pos.y));
         mix(bitsOf(p->m_yVelocity));
         mix(bitsOf(p->m_vehicleSize));
         mix(bitsOf(p->m_playerSpeed));
@@ -452,8 +468,9 @@ namespace look {
         auto mix = [&](uint64_t v) { h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2); };
         auto q = [](double v) { return static_cast<uint64_t>(static_cast<int64_t>(std::llround(v * 8.0))); };
         mix(static_cast<uint64_t>(t));
-        mix(q(p->m_position.x));
-        mix(q(p->m_position.y));
+        auto pos = p->getPosition();
+        mix(q(pos.x));
+        mix(q(pos.y));
         mix(q(p->m_yVelocity));
         uint64_t f = 0;
         int i = 0;
@@ -484,7 +501,7 @@ namespace look {
 
     struct Trace {
         std::vector<CCPoint> pos;  // position before each tick, from tick 0
-        std::vector<CCPoint> phys; // the same, physics position (m_position)
+        std::vector<CCPoint> phys; // the same (kept for callers; m_position isn't updated per tick)
         int death = kSurvived;
     };
 
@@ -543,7 +560,7 @@ namespace look {
             for (int u = 0; u <= window; ++u) {
                 save(snapAt(0, u));
                 basePos.push_back(sim::player->getPosition());
-                basePhys.push_back(sim::player->m_position);
+                basePhys.push_back(sim::player->getPosition());
                 baseEnd = u;
                 St st = step(held, u);
                 if (st == St::Died) { baseDeath = u; break; }
@@ -769,7 +786,7 @@ namespace look {
                         save(dpPool[m]);
                         if (!dpPool[m].cp) return Res::Unknown;
                         seen.push_back(key);
-                        ys.push_back({sim::player->m_position.y, m});
+                        ys.push_back({sim::player->getPosition().y, m});
                         ++m;
                     }
                 }
@@ -966,7 +983,7 @@ namespace look {
             sim::deathHow = "";
             for (int u = d; u < len; ++u) {
                 tr.pos.push_back(sim::player->getPosition());
-                tr.phys.push_back(sim::player->m_position);
+                tr.phys.push_back(sim::player->getPosition());
                 St st = step(target, u);
                 if (st == St::Died) { tr.death = u; break; }
                 if (st != St::Alive) break;
