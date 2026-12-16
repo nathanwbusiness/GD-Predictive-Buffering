@@ -1,3 +1,6 @@
+# v2.1.17
+- The rescue release is gone (Nathan's request, Dec 16). The mod now never presses or releases for you in any mode: it only holds back a press or release you made, by up to the buffer window (wave: up to 12 ticks). v2.1.16's "rescue only within 24 ticks" rule is dropped with it.
+
 # v2.1.16
 - Wave "takes over for you" (Nathan, Dec 16). His Dec 15 log had wave inputs held 50-116 ticks (up to half a second) because the look-ahead said "no way out now" when the crash was 60-120 ticks away. Far-off verdicts like that are the least reliable (the search only tries a limited set of follow-up timings), and the player had in fact lived through almost all of them.
   - A wave input is never moved by more than 12 ticks (about 50 ms), whatever the Buffer Window says.

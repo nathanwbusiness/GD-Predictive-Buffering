@@ -21,14 +21,12 @@
 //     doesn't count, so in open space and straight sections you're free.
 //   - Otherwise it goes through. Your route.
 //
-// Robot, ship, wave (and dashes) while you hold: if letting go is the only
-// way to survive and letting go now clearly survives, the mod lets go for you
-// on the latest tick that still works. It never
-// presses for you; press again yourself to go back up.
+// The mod never presses or releases for you (v2.1.17 removed the rescue
+// release at Nathan's request): it only moves an input you made, later.
 //
 // Hooks (GD 2.2091, Geode 6.1.0):
 //   GJBaseGameLayer::handleButton          your jump input
-//   GJBaseGameLayer::processCommands       once per tick: sends held inputs, rescue
+//   GJBaseGameLayer::processCommands       once per tick: sends held inputs,
 //                                          releases, debug graph
 //   GJBaseGameLayer::collisionCheckObjects what the hidden player may touch
 //   EnhancedGameObject / RingObject        the hidden player's touches don't use or
@@ -297,7 +295,6 @@ namespace {
     // is not acted on (your timing wins).
     constexpr int kWaveMaxHold = 12;
     constexpr int kTrustedDoom = 28;
-    constexpr int kRescueNear = 24;
 
     struct OneGo { int first = -1; int width = 0; bool tight = false; };
 
@@ -692,56 +689,6 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         hold(idx, target, pick, false);
     }
 
-    // ---- rescue release: robot, ship, wave (and dashes) while you hold ---------
-    // Only when it's sure: holding on dies, letting go yourself next tick (or
-    // any later tick) can't save you, and letting go now survives the whole
-    // look-ahead with no further input.
-    void rescueCheck(int idx, PlayerObject* p) {
-        auto& b = g_buf[idx];
-        if (g_tick < b.holdOkUntil) return;
-        long long left = kFrameUs - g_frameUsedUs;
-        if (left <= 0) return;
-        sim::startClock(left, left + 2000);
-        bool release = false;
-        std::string info;
-        {
-            look::Engine e(this, p, true, 1, horizonFor(p));
-            if (e.ok) {
-                int keepRoom = e.room(0, true);
-                if (keepRoom == kSurvived) {
-                    b.holdOkUntil = g_tick + 8; // holding is safe for now; look again soon
-                } else if (keepRoom > kRescueNear) {
-                    b.holdOkUntil = g_tick + 4; // too far to be sure; you can still let go yourself
-                } else if (keepRoom >= 0) {
-                    int relRoom = e.room(0, false);
-                    if (relRoom == kSurvived) {
-                        // Only on the last tick it works: if letting go one
-                        // tick later still survives on its own, wait.
-                        int laterRoom = e.has(1) ? e.room(1, false) : 0;
-                        if (laterRoom >= 0 && laterRoom != kSurvived) {
-                            Res keep = e.has(1) ? e.savable(1, true, false, 0) : Res::No;
-                            release = keep == Res::No;
-                        }
-                        if (release && debugGraph()) {
-                            e.trace(0, true, e.horizon);
-                            info = fmt::format("holding crashes after {} ticks{}; letting go a tick later crashes too", keepRoom, deathInfo());
-                        }
-                    } else if (relRoom >= 0) {
-                        b.holdOkUntil = g_tick + 2; // letting go doesn't clearly save you either
-                    }
-                }
-            }
-        }
-        g_frameUsedUs += sim::elapsedUs();
-        if (release) {
-            note(fmt::format("{}: let go for you (the only way to survive, on the last tick it works); {}",
-                modeName(p), info));
-            send(idx, false);
-            ++g_tally.rescues;
-            b.rescued = true;
-        }
-    }
-
     // ---- the hidden player only touches what we can simulate ------------------
     void collisionCheckObjects(PlayerObject* player, std::vector<GameObject*>* objects, int count, float dt) {
         if (!sim::running || player != sim::player || !objects) {
@@ -811,7 +758,6 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             if (b.rescued) continue; // never presses for you
             // e.g. you let go while a tapped press waited: time the release now
             if (b.realHeld != b.gdHeld) { decide(idx, p, b.realHeld); continue; }
-            if (b.gdHeld && b.realHeld && releaseMatters(p)) rescueCheck(idx, p);
         }
         if (debugGraph() && applies(m_player1)) { predictionCheck(m_player1); logStats(); }
         flushTally(false);
