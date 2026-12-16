@@ -1,3 +1,19 @@
+# v2.1.23
+- Wave test 1 (Nathan: clicking all through the window mostly died, sometimes lived). His log showed the v2.1.21 rule only held a click when one input survives the whole 0.6 s look-ahead; at the end of the corridor, holding on crashes anyway, so for most clicks no tick qualified and the click went through as pressed. Now it also takes the tick where one held input lasts longest, if that is at least 36 ticks and at least 16 more than your own timing (spam sections never have a single hold that long, so they're left alone). The debug log says why when no tick qualifies.
+
+# v2.1.22
+- Debug Graph rebuilt so every color is a simulated fact with one plain meaning (Nathan: the old colors were mostly wrong and he couldn't tell how they were calculated). Each dot is "if you click on this tick":
+  - **green**: hold from there on, with no more clicks, and you live through the whole look-ahead;
+  - **orange**: you live only if you also click again later (in wave this is checked exactly, every timing; in other modes by the usual search);
+  - **red**: dead whatever you do (exact in wave);
+  - **yellow**: the click changes nothing at all;
+  - **grey**: couldn't tell in time; it keeps retrying;
+  - **white ring**: the tick the mod would send a click you make right now (cube-like modes and wave presses).
+  A legend is printed on screen above the "why" line. The old blue (tight-gap) and "pointless click" colors are gone: they described rules the wave no longer uses.
+
+# v2.1.21
+- Wave: "click early, hold all the way, survive" (Nathan's "wave test 1" goal). When your press or release would crash within 48 ticks if you just keep holding or letting go, the mod looks through the Buffer Window for the first tick where that one input, with nothing after it, gets through the whole 0.6 s look-ahead, and your input waits for that tick. It's proven by simulating holding all the way, so it may use the whole window (not just 12 ticks). If no tick in the window works, the v2.1.20 room-counting rule decides, as before. A press that already gets through goes as you pressed it.
+
 # v2.1.20
 - Wave: one rule instead of five (Nathan: "still feels kind of bad"). His Dec 15 v2.1.19 log showed the wave rules almost never acted: 87 times the crash was "too far", 54 times the exact search showed the older quick search had been wrong, only 8 holds. Nobody can use "you can still be saved by perfect later inputs" in a frame-perfect corridor, because it is nearly always true. The new rule counts how much room each timing leaves you: for every tick in the window (up to 12), how many different spots you can still be alive in 24 ticks later (any holds and releases). A frame-perfect corridor has one or two, a wider one many. If a later tick in the window clearly leaves more room than your own timing (at least 2 more and 1.5 times as much, or you'd have none), your input waits for the earliest such tick. In open space there are too many paths to count and the mod stays out of it; so does anything it can't work out in time.
 - Wave look-ahead time limit raised to 8 ms soft / 13 ms hard, since tight corridors are where this search is cheap and where it matters.

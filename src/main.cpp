@@ -53,6 +53,7 @@ using sim::kSurvived;
 namespace {
     constexpr int kGraphTag = 0x50494201;
     constexpr int kWhyTag = 0x50494202;
+    constexpr int kLegendTag = 0x50494203;
     constexpr int kJumpButton = 1;    // PlayerButton::Jump
     constexpr double kTickMs = 1000.0 / 240.0;
 
@@ -249,6 +250,7 @@ namespace {
         // "No way out" verdicts that were sent through, checked against what
         // really happened: did you live through the whole look-ahead?
         int doomed = 0, doomedSurvived = 0, doomedDied = 0, doomedFar = 0;
+        int oneGoHeld = 0;
         int slackHeld = 0, slackSent = 0, slackUnsure = 0, slackFar = 0;
         int dpOverrides = 0, dpUnsure = 0, dpExactNo = 0; // wave: exact search vs the quick one
         std::map<std::string, int> byMode;
@@ -270,12 +272,12 @@ namespace {
             "lack of time {}, unanswered {}; rescue releases {}; look-ahead steps avg {} max {}; "
             "judged 'no way out' {} (of which far away and ignored {}), then you survived {}, died {}; "
             "exact search: said no way out {}, found a way where the quick one said none {}, unsure {}; "
-            "wave slack: held {}, sent as pressed {}, unsure {}, crash too far {}; by mode:{}",
+            "wave one-go held {}; wave slack: held {}, sent as pressed {}, unsure {}, crash too far {}; by mode:{}",
             t.decisions, t.sentNow, t.held, t.held ? double(t.heldTicks) / t.held : 0.0, t.outOfTime,
             t.decisions ? t.totalUs / t.decisions : 0, t.maxUs, t.recheckSkipped, t.recheckUnknown,
             t.rescues, t.decisions ? t.stepsTotal / t.decisions : 0, t.stepsMax, t.doomed, t.doomedFar,
             t.doomedSurvived, t.doomedDied, t.dpExactNo, t.dpOverrides, t.dpUnsure,
-            t.slackHeld, t.slackSent, t.slackUnsure, t.slackFar, modes);
+            t.oneGoHeld, t.slackHeld, t.slackSent, t.slackUnsure, t.slackFar, modes);
         t = Tally{};
         t.lastLogTick = g_tick;
     }
@@ -300,6 +302,9 @@ namespace {
     // is not acted on (your timing wins).
     constexpr int kWaveMaxHold = 12;
     constexpr int kTrustedDoom = 28;
+    constexpr int kLongHold = 36;      // one-go rule: a single held input must last this many ticks
+    constexpr int kLongGain = 16;      // ... and this many more than your own timing
+    constexpr int kOneGoNear = 48;     // one-go rule: your input crashes within this many ticks
     constexpr int kSlackH = 24;        // wave slack search: ticks after the window
     constexpr size_t kSlackCap = 40;   // wave slack search: different paths kept per tick
     constexpr long long kWaveSoftUs = 8000, kWaveHardUs = 13000; // wave look-ahead time limits
@@ -588,13 +593,14 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         char const* what = target ? "press" : "release";
         int window = windowTicks();
         bool wave = p->m_isDart;
+        int fullWindow = window;
         if (wave) {
             window = std::min(window, kWaveMaxHold);
             sim::startClock(kWaveSoftUs, kWaveHardUs);
         } else {
             sim::startClock(kDecideSoftUs, kDecideHardUs);
         }
-        look::Engine e(this, p, b.gdHeld, window + kTightGap + 1, horizonFor(p));
+        look::Engine e(this, p, b.gdHeld, (wave ? fullWindow : window) + kTightGap + 1, horizonFor(p));
         if (!e.ok) return send(idx, target);
 
         int room0 = e.room(0, target);
@@ -605,6 +611,37 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         }
         if (s0 == Res::Yes && room0 == kSurvived) return send(idx, target); // gets through on its own: your timing
         if (wave) {
+            // v2.1.21, Nathan's "wave test 1" goal: click early, hold all the
+            // way, and survive. If your input now crashes soon (holding on),
+            // the first tick in the Buffer Window where one input and no
+            // more gets through the whole look-ahead is the tick it goes on.
+            // That's proven (it simulates holding all the way), so it may use
+            // the whole window.
+            if (room0 != kSurvived && room0 <= kOneGoNear) {
+                // First tick where one input and nothing else lives through
+                // the whole look-ahead; failing that, the tick where a single
+                // held input lasts longest, if that's a long time (the end of
+                // a tight stretch often comes before the look-ahead's end:
+                // v2.1.22 found no tick on wave test 1 for that reason).
+                int found = -1, bestD = -1, bestRoom = room0;
+                for (int d = 1; d <= std::min(fullWindow, e.baseEnd); ++d) {
+                    if (sim::overBudget()) break;
+                    int r = e.room(d, target);
+                    if (r < 0) break;
+                    if (r == kSurvived) { found = d; break; }
+                    if (r > bestRoom) { bestRoom = r; bestD = d; }
+                }
+                bool longHold = found < 0 && bestD > 0 && bestRoom >= kLongHold && bestRoom >= room0 + kLongGain;
+                if (found > 0 || longHold) {
+                    int at = found > 0 ? found : bestD;
+                    ++g_tally.oneGoHeld;
+                    note(fmt::format("wave {} held {} tick(s): one input from then on lasts {}, from now only {}",
+                        what, at, found > 0 ? std::string("the whole look-ahead") : fmt::format("{} ticks", bestRoom), room0));
+                    return hold(idx, target, at, false);
+                }
+                note(fmt::format("wave {}: no tick in {} ticks lasts long enough (now {}, best {} at +{})",
+                    what, std::min(fullWindow, e.baseEnd), room0, bestRoom, bestD));
+            }
             // v2.1.20 (replaces the older wave rules): compare how much room
             // each timing in the window leaves you. Hold your input only to
             // a tick that clearly leaves more room; in open space (too many
@@ -960,6 +997,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         if (!debugGraph() || !applies(p)) {
             if (node) node->clear();
             if (why) why->setVisible(false);
+            if (scene) if (auto* lg = scene->getChildByTag(kLegendTag)) lg->setVisible(false);
             return;
         }
         if (!node) {
@@ -1017,50 +1055,39 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                         gc.color[abs] = {1.f, 0.85f, 0.1f, 0.9f}; // yellow: an input here changes nothing
                         continue;
                     }
+                    // v2.1.22: colors say what happens if you click on this
+                    // tick and nothing else is known: simulated, not guessed.
                     int room = e.room(d, target);
-                    if (room >= 0) gc.room[abs] = room;
-                    Res r = room == kSurvived ? Res::Yes : (room < 0 ? Res::Unknown : e.savable(d, target));
-                    if (r == Res::Yes) {
-                        float f = room == kSurvived ? 1.f
-                            : std::clamp(static_cast<float>(room) / e.horizon, 0.f, 1.f);
-                        gc.color[abs] = {0.1f, 0.35f + 0.65f * f, 0.15f, 0.9f};
+                    if (room < 0) continue; // out of time: grey for now, tried again next frame
+                    gc.room[abs] = room;
+                    if (room == kSurvived) {
+                        gc.color[abs] = {0.1f, 0.9f, 0.2f, 0.95f}; // green: hold from here on and you live
                         gc.green.insert(abs);
-                    } else if (r == Res::No) {
-                        gc.color[abs] = {1.f, 0.15f, 0.15f, 0.9f};
+                        continue;
                     }
+                    Res r = p->m_isDart ? e.dp(d, target, kDpHorizon, kDpCap, false) : e.savable(d, target);
+                    if (r == Res::Yes) gc.color[abs] = {1.f, 0.55f, 0.1f, 0.95f};       // orange: lives only with more clicks
+                    else if (r == Res::No) gc.color[abs] = {1.f, 0.15f, 0.15f, 0.95f};  // red: dead whatever you do
+                    else gc.color[abs] = {0.55f, 0.55f, 0.55f, 0.7f};                    // grey: can't tell
                 }
-                // Blue: the mod would hold an input made here (Nathan's
-                // tight-gap rule, same as decideWave): it survives only with
-                // more inputs soon, and a later run of ticks where one input
-                // gets through is tight, or it would hit a wall within 8 ticks.
-                bool waveRule = target ? (p->m_isDart && !onDashOrb(p)) : releaseMatters(p);
-                auto roomAt = [&](int t) {
-                    auto it = gc.room.find(g_tick + t);
-                    if (it != gc.room.end()) return it->second;
-                    if (t > full || sim::overBudget()) return -1;
-                    int r = e.room(t, target);
-                    if (r >= 0) gc.room[g_tick + t] = r;
-                    return r;
-                };
-                std::vector<CCPoint> plainLong;
-                bool hasPlain = false;
-                for (int d = 0; waveRule && d <= n; ++d) {
-                    int abs = g_tick + d;
-                    if (!gc.green.count(abs) || gc.blueChecked.count(abs)) continue;
-                    auto ra = gc.room.find(abs);
-                    if (ra == gc.room.end() || ra->second == kSurvived) { gc.blueChecked.insert(abs); continue; }
-                    if (sim::overBudget()) break;
-                    OneGo g = findOneGo(d, ra->second, d + window, std::min(full, d + window + kTightGap + 1), roomAt);
-                    if (sim::overBudget()) break;
-                    gc.blueChecked.insert(abs);
-                    bool firstOk = g.first >= 0 && gc.green.count(g_tick + g.first);
-                    bool blue = firstOk && (g.tight || ra->second <= kAlmostWall);
-                    if (!blue) {
-                        if (!hasPlain) { plainLong = e.trace(0, b.gdHeld, window + 200).pos; hasPlain = true; }
-                        blue = !sim::overBudget() && pointlessClick(e, d, target, plainLong);
+                // Ring: the tick the mod would send a click made now on.
+                int ring = -1;
+                auto colorAt = [&](int d) { auto it = gc.color.find(g_tick + d); return it == gc.color.end() ? ccColor4F{-1, -1, -1, -1} : it->second; };
+                auto isGreen = [&](int d) { return gc.green.count(g_tick + d) > 0; };
+                auto isOrange = [&](int d) { auto c = colorAt(d); return c.r == 1.f && c.g == 0.55f; };
+                auto isYellow = [&](int d) { auto c = colorAt(d); return c.r == 1.f && c.g == 0.85f; };
+                if (p->m_isDart && target && !onDashOrb(p)) {
+                    ring = 0;
+                    auto r0 = gc.room.find(g_tick);
+                    if (!isGreen(0) && r0 != gc.room.end() && r0->second <= kOneGoNear) {
+                        for (int d = 1; d <= n; ++d) if (isGreen(d)) { ring = d; break; }
                     }
-                    if (blue) gc.color[abs] = {0.2f, 0.55f, 1.f, 1.f};
+                } else if (cubeLike(p) && target) {
+                    for (int d = 0; d <= n && ring < 0; ++d) if (isGreen(d) || isOrange(d)) ring = d;
+                    for (int d = 0; d <= n && ring < 0; ++d) if (isYellow(d)) ring = d;
+                    if (ring < 0) ring = 0;
                 }
+                if (ring >= 0 && ring <= n) node->drawDot(e.basePos[ring], 6.f, {1.f, 1.f, 1.f, 1.f});
                 for (int d = 0; d <= n; ++d) {
                     auto c = gc.color.find(g_tick + d);
                     node->drawDot(e.basePos[d], 2.5f,
@@ -1080,6 +1107,19 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             }
             why->setVisible(true);
             why->setString(g_lastWhy.empty() ? "PIB debug: no input held back yet" : g_lastWhy.c_str());
+            auto* legend = static_cast<CCLabelBMFont*>(scene->getChildByTag(kLegendTag));
+            if (!legend) {
+                legend = CCLabelBMFont::create(
+                    "PIB dots = a click on that tick:  green: hold from there and you live  |  orange: you live only with more clicks  |  "
+                    "red: dead whatever you do  |  yellow: the click changes nothing  |  grey: can't tell  |  white ring: where the mod sends a click made now",
+                    "chatFont.fnt");
+                legend->setTag(kLegendTag);
+                legend->setAnchorPoint({0.f, 0.f});
+                legend->setScale(0.42f);
+                legend->setPosition({6.f, 24.f});
+                scene->addChild(legend, 10000);
+            }
+            legend->setVisible(true);
         }
     }
 };
