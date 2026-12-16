@@ -71,6 +71,11 @@ namespace sim {
     inline CCLayer* holder = nullptr;  // parent for the hidden player; never on screen
     inline GJBaseGameLayer* owner = nullptr;
     inline bool running = false;
+    // > 0 only while the hidden player itself is being stepped or pressed.
+    // (v2.1.33 used `running` for the toggle-orb filter, but your own click
+    // is sent while the look-ahead is still alive, so it dropped your orb.)
+    inline int hiddenBusy = 0;
+    struct HiddenScope { HiddenScope() { ++hiddenBusy; } ~HiddenScope() { --hiddenBusy; } };
     inline bool died = false;
     inline bool unknown = false;       // touched something we don't simulate (portal, coin...)
     inline float stepDt = 0.25f;       // overwritten with the game's real step size
@@ -336,8 +341,6 @@ namespace look {
     // How many ticks before a death a follow-up click is tried.
     inline constexpr int kNoEffectTicks = 30;  // an input that changes nothing for this long is "yellow"
     inline constexpr int kDenseTicks = 60;     // wave: every tick this close to a crash is tried
-    inline constexpr int kDeepFollowUps = 12; // v2.1.34: a "no way out" is searched again this deep when time is left
-    inline int deepTried = 0, deepSaved = 0;  // debug tallies
     inline constexpr int kWaveFollowUps = 16;  // wave needs more clicks over its longer look-ahead
     inline constexpr int kOffsets[] = {1, 2, 3, 5, 7, 10, 14, 19, 25, 32, 40, 50, 62, 76, 92};
     inline constexpr int kPerOrb = 12;        // press timings tried per stretch of orb contact
@@ -427,12 +430,14 @@ namespace look {
 
     inline void setButton(bool want) {
         if (want == heldNow) return;
+        sim::HiddenScope _hs;
         if (want) sim::player->pushButton(PlayerButton::Jump);
         else sim::player->releaseButton(PlayerButton::Jump);
         heldNow = want;
     }
 
     inline St step(bool want, int t) {
+        sim::HiddenScope _hs;
         sim::curTick = t;
         setButton(want);
         sim::beginTick(sim::player);
@@ -1104,20 +1109,6 @@ namespace look {
             int r = search(1, t, last == INT_MIN ? t : last, followUps);
             if (r == kSurvived) return Res::Yes;
             if (cut) return Res::Unknown;
-            // v2.1.34 (Nathan: look at more paths when there's time): a "no
-            // way out" within 8 follow-up clicks is searched again with 12,
-            // but only while under a quarter of the time budget is used.
-            // This can only turn a No into a Yes (a way found by
-            // simulation), never the other way round.
-            if (followUps == kMaxFollowUps && sim::elapsedUs() * 4 < sim::budgetUs()) {
-                ++deepTried;
-                int t2 = startAt(d, target, tap);
-                if (t2 >= 0) {
-                    int r2 = search(1, t2, last == INT_MIN ? t2 : last, kDeepFollowUps);
-                    if (r2 == kSurvived) { ++deepSaved; return Res::Yes; }
-                    if (cut) return Res::Unknown;
-                }
-            }
             return Res::No;
         }
 

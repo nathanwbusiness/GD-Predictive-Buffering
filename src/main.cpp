@@ -336,9 +336,6 @@ namespace {
             for (auto v : prof::phaseSteps) all += v;
             for (int i = 0; i < prof::kPhases; ++i)
                 if (prof::phaseSteps[i]) ph += fmt::format(" {} {} ({:.0f}%);", prof::phaseNames[i], prof::phaseSteps[i], all ? 100.0 * prof::phaseSteps[i] / all : 0.0);
-            log::info("PIB deeper search: {} 'no way out' answers searched again with {} follow-ups, {} turned into a way out",
-                look::deepTried, look::kDeepFollowUps, look::deepSaved);
-            look::deepTried = look::deepSaved = 0;
             log::info("PIB steps by phase, input decisions only ({} in all):{}", all, ph);
             prof::reset();
         }
@@ -986,19 +983,20 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     // v2.1.33 (Nathan: the look-ahead player clicked toggle orbs when you
     // jumped). A toggle or spawn orb runs its group action from the
     // player's touch, and the hidden player touches it too. While the
-    // look-ahead runs nothing else in the game is moving, so every group
-    // toggle, group spawn and touch-trigger raised right now is the hidden
-    // player's: drop them all.
+    // hidden player is being stepped or pressed (sim::hiddenBusy), every
+    // group toggle, group spawn and touch-trigger raised is its own: drop
+    // them. Your own click is sent outside those moments, so your orbs
+    // work (v2.1.33 dropped them too: it filtered on the engine being alive).
     void toggleGroupTriggered(int group, bool activate, std::vector<int> const& remapKeys, int triggerID, int controlID) {
-        if (sim::running) return;
+        if (sim::hiddenBusy > 0) return;
         GJBaseGameLayer::toggleGroupTriggered(group, activate, remapKeys, triggerID, controlID);
     }
     void spawnGroup(int group, bool ordered, double delay, std::vector<int> const& remapKeys, int triggerID, int controlID) {
-        if (sim::running) return;
+        if (sim::hiddenBusy > 0) return;
         GJBaseGameLayer::spawnGroup(group, ordered, delay, remapKeys, triggerID, controlID);
     }
     void playerTouchedTrigger(PlayerObject* player, EffectGameObject* object) {
-        if (sim::running) return;
+        if (sim::hiddenBusy > 0) return;
         GJBaseGameLayer::playerTouchedTrigger(player, object);
     }
 
