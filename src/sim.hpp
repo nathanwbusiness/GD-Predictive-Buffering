@@ -130,7 +130,16 @@ namespace sim {
     X(m_lastSlopeSnapAtNearEdge) X(m_isCurrentSlopeTop) X(m_slopeSpeedBonus) X(m_slopeEndTime) \
     X(m_stateOnGround) X(m_stateBoostY) X(m_stateBoostX) X(m_stateNoWallPush) X(m_stateScale) \
     X(m_stateNoAutoJump) X(m_stateDartSlide) X(m_stateHitHead) X(m_stateFlipGravity) \
-    X(m_gravityMod) X(m_stateForce) X(m_stateForceVector)
+    X(m_gravityMod) X(m_stateForce) X(m_stateForceVector) \
+    X(m_gameModeChangedTime) X(m_lastGroundXDeltaTime) X(m_scaleXRelated2) X(m_scaleXRelated3) \
+    X(m_scaleXRelated4) X(m_collidingBetweenSteps) X(m_groundYVelocity) X(m_yVelocityRelated) \
+    X(m_maybeLastGroundObject) X(m_fallSpeed) X(m_decelerationRamp) X(m_collidingWithLeft) \
+    X(m_collidingWithRight) X(m_lastGroundedPos) X(m_slopeResnapped) X(m_wasTeleported) \
+    X(m_slopeJumpCount) X(m_slopeJumpResetTime) X(m_changedDirectionsTime) X(m_forcedSlopeSlide) \
+    X(m_isSliding) X(m_isOnIce) X(m_isMoving) X(m_forcedSlideLeft) X(m_forcedSlideRight) \
+    X(m_lastSlideLeft) X(m_slideSlopeAngle) X(m_lastRotation) X(m_platformerXVelocity) \
+    X(m_holdingRight) X(m_holdingLeft) X(m_leftPressedFirst) X(m_platformXMove) \
+    X(m_hasPlatformMomentum) X(m_platformMomentum) X(m_platformRideTime)
 
     struct Extras {
 #define PIB_X_DECL(f) decltype(PlayerObject::f) f{};
@@ -173,7 +182,7 @@ namespace sim {
         p->m_lastCollisionTop = -1;
         p->m_lastCollisionLeft = -1;
         p->m_lastCollisionRight = -1;
-        p->m_totalTime += stepDt;
+        p->m_totalTime += stepDt / 60.0; // seconds; stepDt is in 1/60 s units
     }
 
     inline void copyState(PlayerObject* real) {
@@ -423,8 +432,15 @@ namespace look {
         uint64_t h = 0xcbf29ce484222325ull;
         auto mix = [&](uint64_t v) { h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2); };
         mix(static_cast<uint64_t>(t));
-        mix(bitsOf(p->m_position.x));
-        mix(bitsOf(p->m_position.y));
+        // getPosition(), not m_position: the game only writes m_position
+        // once per frame, so in the hidden player it never moves. Keyed on
+        // it, every path with the same speed on the same tick counted as the
+        // same state, and one path's crash was copied onto all the others
+        // (v2.1.26 and earlier: wave test 1 only worked when the right tick
+        // happened to be the one that got simulated).
+        auto pos = p->getPosition();
+        mix(bitsOf(pos.x));
+        mix(bitsOf(pos.y));
         mix(bitsOf(p->m_yVelocity));
         mix(bitsOf(p->m_vehicleSize));
         mix(bitsOf(p->m_playerSpeed));
@@ -452,8 +468,9 @@ namespace look {
         auto mix = [&](uint64_t v) { h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2); };
         auto q = [](double v) { return static_cast<uint64_t>(static_cast<int64_t>(std::llround(v * 8.0))); };
         mix(static_cast<uint64_t>(t));
-        mix(q(p->m_position.x));
-        mix(q(p->m_position.y));
+        auto pos = p->getPosition();
+        mix(q(pos.x));
+        mix(q(pos.y));
         mix(q(p->m_yVelocity));
         uint64_t f = 0;
         int i = 0;
@@ -484,7 +501,7 @@ namespace look {
 
     struct Trace {
         std::vector<CCPoint> pos;  // position before each tick, from tick 0
-        std::vector<CCPoint> phys; // the same, physics position (m_position)
+        std::vector<CCPoint> phys; // the same (kept for callers; m_position isn't updated per tick)
         int death = kSurvived;
     };
 
@@ -543,7 +560,7 @@ namespace look {
             for (int u = 0; u <= window; ++u) {
                 save(snapAt(0, u));
                 basePos.push_back(sim::player->getPosition());
-                basePhys.push_back(sim::player->m_position);
+                basePhys.push_back(sim::player->getPosition());
                 baseEnd = u;
                 St st = step(held, u);
                 if (st == St::Died) { baseDeath = u; break; }
@@ -769,7 +786,7 @@ namespace look {
                         save(dpPool[m]);
                         if (!dpPool[m].cp) return Res::Unknown;
                         seen.push_back(key);
-                        ys.push_back({sim::player->m_position.y, m});
+                        ys.push_back({sim::player->getPosition().y, m});
                         ++m;
                     }
                 }
@@ -864,6 +881,118 @@ namespace look {
             return true;
         }
 
+        // Reach (v2.1.28): for every tick d in 0..W at once, is there ANY
+        // way to stay alive (holding or letting go on every tick after the
+        // input) until tick W + H? Like slack(), all timings share one
+        // search and paths that end up in the same spot merge. H is long
+        // (0.4 s), so a timing that survives the next gap but leads into a
+        // dead end at the one after it counts as lost, not "fine with more
+        // clicks" (Nathan, Dénouement: only one release timing reaches the
+        // next clicks). When the paths are too many to keep, a spread of
+        // heights is kept and the timings that only lived on in the dropped
+        // paths become Unknown, never No. With needZero, it gives up as soon
+        // as tick 0's answer can no longer be a sound No.
+        struct Bits {
+            uint64_t w[2] = {0, 0};
+            void set(int d) { w[d >> 6] |= 1ull << (d & 63); }
+            bool test(int d) const { return (w[d >> 6] >> (d & 63)) & 1ull; }
+            Bits& operator|=(Bits const& o) { w[0] |= o.w[0]; w[1] |= o.w[1]; return *this; }
+            bool any() const { return w[0] || w[1]; }
+        };
+        std::vector<Bits> reachCur, reachPool;
+
+        bool reach(bool target, int W, int H, size_t cap, bool needZero, std::vector<Res>& out, int* deadBy = nullptr) {
+            W = std::min({W, baseEnd, 127});
+            out.clear();
+            if (W < 0) return false;
+            cut = false;
+            if (sim::overBudget()) return false;
+            size_t poolN = cap * 2 + 2;
+            if (dpCur.size() < cap + 1) dpCur.resize(cap + 1);
+            if (dpPool.size() < poolN) dpPool.resize(poolN);
+            reachCur.assign(cap + 1, Bits{});
+            reachPool.assign(poolN, Bits{});
+            Bits lost, escaped, alive;
+            size_t n = 0;
+            int T = W + H;
+            std::vector<std::pair<uint64_t, size_t>> seen;
+            std::vector<std::pair<double, size_t>> ys;
+            for (int t = 0; t < T; ++t) {
+                size_t m = 0;
+                seen.clear();
+                ys.clear();
+                auto add = [&](Bits const& mask) {
+                    uint64_t key = dpKey(t + 1);
+                    for (auto& pr : seen) {
+                        if (pr.first == key) { reachPool[pr.second] |= mask; return true; }
+                    }
+                    if (m >= poolN) return false;
+                    save(dpPool[m]);
+                    if (!dpPool[m].cp) return false;
+                    reachPool[m] = mask;
+                    seen.push_back({key, m});
+                    ys.push_back({sim::player->getPosition().y, m});
+                    ++m;
+                    return true;
+                };
+                for (size_t i = 0; i < n; ++i) {
+                    for (int w = 0; w < 2; ++w) {
+                        if (sim::overBudget()) return false;
+                        load(dpCur[i]);
+                        St st = step(w != 0, t);
+                        if (st == St::Timeout) return false;
+                        if (st == St::Unknown) { escaped |= reachCur[i]; continue; } // reached something we don't simulate
+                        if (st == St::Died) continue;
+                        if (!add(reachCur[i])) return false;
+                    }
+                }
+                if (t <= W && has(t)) {
+                    if (sim::overBudget()) return false;
+                    load(levels[0][t]);
+                    St st = step(target, t);
+                    Bits one; one.set(t);
+                    if (st == St::Timeout) return false;
+                    if (st == St::Unknown) escaped |= one;
+                    else if (st == St::Alive && !add(one)) return false;
+                }
+                if (m > cap) {
+                    // keep a spread of heights, extremes included
+                    std::sort(ys.begin(), ys.end());
+                    std::vector<char> keep(m, 0);
+                    for (size_t j = 0; j < cap; ++j) keep[ys[cap > 1 ? j * (m - 1) / (cap - 1) : 0].second] = 1;
+                    size_t k = 0;
+                    for (size_t j = 0; j < m; ++j) {
+                        if (!keep[j]) { lost |= reachPool[j]; continue; }
+                        std::swap(dpCur[k], dpPool[j]);
+                        reachCur[k] = reachPool[j];
+                        ++k;
+                    }
+                    n = k;
+                    if (needZero && lost.test(0)) return false;
+                } else {
+                    for (size_t j = 0; j < m; ++j) {
+                        std::swap(dpCur[j], dpPool[j]);
+                        reachCur[j] = reachPool[j];
+                    }
+                    n = m;
+                }
+                if (deadBy) {
+                    Bits now = escaped;
+                    for (size_t j = 0; j < n; ++j) now |= reachCur[j];
+                    if (!now.test(0) && *deadBy < 0 && t >= 0) *deadBy = t;
+                }
+                if (n == 0 && t >= W) break; // nothing alive and no more inputs to add
+            }
+            alive = escaped;
+            for (size_t j = 0; j < n; ++j) alive |= reachCur[j];
+            out.assign(W + 1, Res::No);
+            for (int d = 0; d <= W; ++d) {
+                if (alive.test(d)) out[d] = Res::Yes;
+                else if (lost.test(d) || !has(d)) out[d] = Res::Unknown;
+            }
+            return true;
+        }
+
         bool has(int d) const { return ok && d >= 0 && d <= baseEnd; }
 
         // How long you last (ticks after d) if the input lands on tick d and
@@ -878,6 +1007,27 @@ namespace look {
             int death = probe(t);
             if (death < 0) return -1;
             return death == kSurvived ? kSurvived : death - d;
+        }
+
+        // v2.1.29 (Nathan, green orb): a press you keep holding fires the
+        // first orb it reaches (cube, ball, robot, spider fire a held press
+        // on overlap). Returns the tick that happens on, holding from tick
+        // d for up to `len` ticks, or -1 (no orb, or a crash first).
+        // savable(d, ..., last = this) then only allows clicks after it:
+        // you can't take back an orb you were holding into.
+        int orbFireTick(int d, int len) {
+            if (!has(d)) return -1;
+            load(levels[0][d]);
+            size_t before = sim::ringUses.size();
+            sim::curTick = d;
+            setButton(true);
+            if (sim::ringUses.size() > before) return sim::ringUses[before];
+            for (int u = d; u < d + len; ++u) {
+                St st = step(true, u);
+                if (sim::ringUses.size() > before) return sim::ringUses[before];
+                if (st != St::Alive) break;
+            }
+            return -1;
         }
 
         // Can you still be saved (by later clicks at any timing, or orbs)
@@ -966,7 +1116,7 @@ namespace look {
             sim::deathHow = "";
             for (int u = d; u < len; ++u) {
                 tr.pos.push_back(sim::player->getPosition());
-                tr.phys.push_back(sim::player->m_position);
+                tr.phys.push_back(sim::player->getPosition());
                 St st = step(target, u);
                 if (st == St::Died) { tr.death = u; break; }
                 if (st != St::Alive) break;
