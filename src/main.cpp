@@ -336,6 +336,9 @@ namespace {
             for (auto v : prof::phaseSteps) all += v;
             for (int i = 0; i < prof::kPhases; ++i)
                 if (prof::phaseSteps[i]) ph += fmt::format(" {} {} ({:.0f}%);", prof::phaseNames[i], prof::phaseSteps[i], all ? 100.0 * prof::phaseSteps[i] / all : 0.0);
+            log::info("PIB deeper search: {} 'no way out' answers searched again with {} follow-ups, {} turned into a way out",
+                look::deepTried, look::kDeepFollowUps, look::deepSaved);
+            look::deepTried = look::deepSaved = 0;
             log::info("PIB steps by phase, input decisions only ({} in all):{}", all, ph);
             prof::reset();
         }

@@ -105,6 +105,9 @@ namespace sim {
         timedOut = false;
         steps = 0;
     }
+    inline long long budgetUs() {
+        return std::chrono::duration_cast<std::chrono::microseconds>(softDeadline - clockStart).count();
+    }
     inline long long elapsedUs() {
         return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - clockStart).count();
     }
@@ -333,6 +336,8 @@ namespace look {
     // How many ticks before a death a follow-up click is tried.
     inline constexpr int kNoEffectTicks = 30;  // an input that changes nothing for this long is "yellow"
     inline constexpr int kDenseTicks = 60;     // wave: every tick this close to a crash is tried
+    inline constexpr int kDeepFollowUps = 12; // v2.1.34: a "no way out" is searched again this deep when time is left
+    inline int deepTried = 0, deepSaved = 0;  // debug tallies
     inline constexpr int kWaveFollowUps = 16;  // wave needs more clicks over its longer look-ahead
     inline constexpr int kOffsets[] = {1, 2, 3, 5, 7, 10, 14, 19, 25, 32, 40, 50, 62, 76, 92};
     inline constexpr int kPerOrb = 12;        // press timings tried per stretch of orb contact
@@ -1098,7 +1103,22 @@ namespace look {
             int followUps = sim::player->m_isDart ? kWaveFollowUps : kMaxFollowUps;
             int r = search(1, t, last == INT_MIN ? t : last, followUps);
             if (r == kSurvived) return Res::Yes;
-            return cut ? Res::Unknown : Res::No;
+            if (cut) return Res::Unknown;
+            // v2.1.34 (Nathan: look at more paths when there's time): a "no
+            // way out" within 8 follow-up clicks is searched again with 12,
+            // but only while under a quarter of the time budget is used.
+            // This can only turn a No into a Yes (a way found by
+            // simulation), never the other way round.
+            if (followUps == kMaxFollowUps && sim::elapsedUs() * 4 < sim::budgetUs()) {
+                ++deepTried;
+                int t2 = startAt(d, target, tap);
+                if (t2 >= 0) {
+                    int r2 = search(1, t2, last == INT_MIN ? t2 : last, kDeepFollowUps);
+                    if (r2 == kSurvived) { ++deepSaved; return Res::Yes; }
+                    if (cut) return Res::Unknown;
+                }
+            }
+            return Res::No;
         }
 
         // Like savable(), but also returns the follow-ups (tick, action) of a
