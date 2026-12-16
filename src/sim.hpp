@@ -570,49 +570,6 @@ namespace look {
         bool cut = false;          // the last answer was cut short by the time limit
         std::unordered_map<uint64_t, RunEnd> runEnd; // state -> how its no-change run ends
         std::unordered_map<uint64_t, Known> memo; // state -> best result of a full search
-        // v2.1.32: the debug graph's engines share these two tables between
-        // frames (keys use the absolute tick, stored ticks are absolute), so
-        // each frame only searches what is new. Display only: decisions
-        // never use them.
-        std::unordered_map<uint64_t, RunEnd>* runEndP = &runEnd;
-        std::unordered_map<uint64_t, Known>* memoP = &memo;
-        int base = 0;
-        void useShared(int tickBase) {
-            runEndP = &sharedRunEnd();
-            memoP = &sharedMemo();
-            base = tickBase;
-        }
-        static std::unordered_map<uint64_t, RunEnd>& sharedRunEnd() { static std::unordered_map<uint64_t, RunEnd> m; return m; }
-        static std::unordered_map<uint64_t, Known>& sharedMemo() { static std::unordered_map<uint64_t, Known> m; return m; }
-        static void clearShared() { sharedRunEnd().clear(); sharedMemo().clear(); }
-        static void trimShared() {
-            if (sharedRunEnd().size() > 300000 || sharedMemo().size() > 300000) clearShared();
-        }
-        int toRel(int x) const { return (x == kSurvived || x < 0) ? x : x - base; }
-        int toAbs(int x) const { return (x == kSurvived || x < 0) ? x : x + base; }
-        uint64_t sk(int u) { return stateKey(u + base); }
-        bool runGet(uint64_t k, RunEnd& out) {
-            prof::Scope _m(prof::Maps);
-            auto it = runEndP->find(k);
-            if (it == runEndP->end()) return false;
-            out = {toRel(it->second.death), toRel(it->second.reach)};
-            return true;
-        }
-        void runPut(uint64_t k, int death, int reachEnd) {
-            prof::Scope _m(prof::Maps);
-            (*runEndP)[k] = {toAbs(death), toAbs(reachEnd)};
-        }
-        bool memoGet(uint64_t k, Known& out) {
-            prof::Scope _m(prof::Maps);
-            auto it = memoP->find(k);
-            if (it == memoP->end()) return false;
-            auto& v = it->second;
-            out = {toRel(v.best), toRel(v.death), v.depth, toRel(v.reach)};
-            return true;
-        }
-        void memoPut(uint64_t k, int best, int death, int depth, int reachEnd) {
-            (*memoP)[k] = {toAbs(best), toAbs(death), depth, toAbs(reachEnd)};
-        }
         bool recording = false;                   // plan(): note the follow-ups that work
         std::vector<std::pair<int, int>> chain;   // (tick, action) of the follow-ups found
 
@@ -710,12 +667,13 @@ namespace look {
             int death = kSurvived;
             bool held = heldNow;
             for (int u = t; u < end; ++u) {
-                uint64_t k = sk(u);
-                RunEnd re;
-                if (runGet(k, re)) {
-                    int dd = re.death;
+                uint64_t k = stateKey(u);
+                auto it = runEnd.end();
+                { prof::Scope _m(prof::Maps); it = runEnd.find(k); }
+                if (it != runEnd.end()) {
+                    int dd = it->second.death;
                     if (dd != kSurvived) { death = dd < end ? dd : kSurvived; break; }
-                    if (re.reach >= end) { death = kSurvived; break; }
+                    if (it->second.reach >= end) { death = kSurvived; break; }
                 }
                 keys.push_back(k);
                 St st = step(held, u);
@@ -723,7 +681,7 @@ namespace look {
                 if (st == St::Timeout) { cut = true; return -1; }
                 if (st == St::Unknown) break;
             }
-            for (auto k : keys) runPut(k, death, end);
+            { prof::Scope _m(prof::Maps); for (auto k : keys) runEnd[k] = {death, end}; }
             return death;
         }
 
@@ -736,14 +694,15 @@ namespace look {
             std::vector<int> orbs;
             std::vector<uint64_t> keys, plain;
             for (int u = t0; u < end; ++u) {
-                uint64_t k = sk(u);
+                uint64_t k = stateKey(u);
                 uint64_t mk = memoKey(k, last, u);
-                Known kn;
-                bool valid = memoGet(mk, kn) && (kn.best == kSurvived
-                    ? kn.reach >= end
-                    : (kn.depth >= depthLeft && kn.reach <= end));
+                auto it = memo.end();
+                { prof::Scope _m(prof::Maps); it = memo.find(mk); }
+                bool valid = it != memo.end() && (it->second.best == kSurvived
+                    ? it->second.reach >= end
+                    : (it->second.depth >= depthLeft && it->second.reach <= end));
                 if (valid) {
-                    mergeAt = u; tail = kn.best; s = kn.death;
+                    mergeAt = u; tail = it->second.best; s = it->second.death;
                     break;
                 }
                 save(snapAt(level, n++));
@@ -755,9 +714,9 @@ namespace look {
                 if (st == St::Unknown) break;
                 if (touchingOrb()) orbs.push_back(u);
             }
-            if (!cut) for (auto k : plain) runPut(k, s, end);
+            if (!cut) { prof::Scope _m(prof::Maps); for (auto k : plain) runEnd[k] = {s, end}; }
             if (tail == kSurvived || (tail < 0 && s == kSurvived)) {
-                for (auto mk : keys) memoPut(mk, kSurvived, kSurvived, depthLeft, end);
+                for (auto mk : keys) memo[mk] = {kSurvived, kSurvived, depthLeft, end};
                 return kSurvived;
             }
             int best = std::max(s, tail);
@@ -796,7 +755,7 @@ namespace look {
                     c.death = probe(c.k);
                     if (c.death == kSurvived) {
                         if (recording) chain.push_back({c.k, c.act});
-                        for (auto mk : keys) memoPut(mk, kSurvived, kSurvived, depthLeft, end);
+                        for (auto mk : keys) memo[mk] = {kSurvived, kSurvived, depthLeft, end};
                         return kSurvived;
                     }
                 }
@@ -812,7 +771,7 @@ namespace look {
                     int r = search(level + 1, c.k, c.k, depthLeft - 1);
                     results.push_back({c.k, r});
                     if (r == kSurvived) {
-                        for (auto mk : keys) memoPut(mk, kSurvived, kSurvived, depthLeft, end);
+                        for (auto mk : keys) memo[mk] = {kSurvived, kSurvived, depthLeft, end};
                         return kSurvived;
                     }
                     if (recording) chain.pop_back();
@@ -829,7 +788,7 @@ namespace look {
                 for (int i = static_cast<int>(keys.size()) - 1; i >= 0; --i) {
                     int u = t0 + i;
                     while (j > 0 && results[j - 1].first >= u) suffix = std::max(suffix, results[--j].second);
-                    memoPut(keys[i], suffix, s, depthLeft, end);
+                    memo[keys[i]] = {suffix, s, depthLeft, end};
                 }
             }
             return best;
