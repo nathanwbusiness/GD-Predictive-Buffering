@@ -136,6 +136,7 @@ namespace {
         int offAt1[kVariants] = {};       // off by the first tick
         std::map<std::string, int> steps; // player updates per processCommands, and dt
         int interp = 0, interpChecks = 0; // node position != physics position
+        int falseDeaths = 0;              // hidden player crashed, you lived
         int lastLog = 0;
     };
     Stats g_stats;
@@ -250,7 +251,7 @@ namespace {
         // "No way out" verdicts that were sent through, checked against what
         // really happened: did you live through the whole look-ahead?
         int doomed = 0, doomedSurvived = 0, doomedDied = 0, doomedFar = 0;
-        int oneGoHeld = 0;
+        int oneGoHeld = 0, dashHeld = 0;
         int slackHeld = 0, slackSent = 0, slackUnsure = 0, slackFar = 0;
         int dpOverrides = 0, dpUnsure = 0, dpExactNo = 0; // wave: exact search vs the quick one
         std::map<std::string, int> byMode;
@@ -272,12 +273,12 @@ namespace {
             "lack of time {}, unanswered {}; rescue releases {}; look-ahead steps avg {} max {}; "
             "judged 'no way out' {} (of which far away and ignored {}), then you survived {}, died {}; "
             "exact search: said no way out {}, found a way where the quick one said none {}, unsure {}; "
-            "wave one-go held {}; wave slack: held {}, sent as pressed {}, unsure {}, crash too far {}; by mode:{}",
+            "wave one-go held {}; dash releases held {}; wave slack: held {}, sent as pressed {}, unsure {}, crash too far {}; by mode:{}",
             t.decisions, t.sentNow, t.held, t.held ? double(t.heldTicks) / t.held : 0.0, t.outOfTime,
             t.decisions ? t.totalUs / t.decisions : 0, t.maxUs, t.recheckSkipped, t.recheckUnknown,
             t.rescues, t.decisions ? t.stepsTotal / t.decisions : 0, t.stepsMax, t.doomed, t.doomedFar,
             t.doomedSurvived, t.doomedDied, t.dpExactNo, t.dpOverrides, t.dpUnsure,
-            t.oneGoHeld, t.slackHeld, t.slackSent, t.slackUnsure, t.slackFar, modes);
+            t.oneGoHeld, t.dashHeld, t.slackHeld, t.slackSent, t.slackUnsure, t.slackFar, modes);
         t = Tally{};
         t.lastLogTick = g_tick;
     }
@@ -516,8 +517,45 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             if (p->m_isDart && !onDashOrb(p)) return decideWave(idx, p, true);
             return decideCube(idx, p);
         }
+        if (p->m_isDashing) return decideDashRelease(idx, p);
         if (!releaseMatters(p)) return send(idx, false); // never holds longer than you here
         decideWave(idx, p, false);
+    }
+
+    // ---- dash orb: letting go ----------------------------------------------------
+    // v2.1.26 (Nathan, Dec 16: let go of a dash a bit early, fell onto a
+    // spike). If letting go now kills you, the release waits for the first
+    // tick in the Buffer Window where letting go lets you live (on its own
+    // or with clicks after it). Still dashing is what you're doing anyway,
+    // so waiting never adds a risk you didn't take; if no tick works, your
+    // release goes through as you made it.
+    void decideDashRelease(int idx, PlayerObject* p) {
+        auto& b = g_buf[idx];
+        int window = windowTicks();
+        sim::startClock(kDecideSoftUs, kDecideHardUs);
+        look::Engine e(this, p, b.gdHeld, window, horizonFor(p));
+        if (!e.ok) return send(idx, false);
+        int room0 = e.room(0, false);
+        if (room0 < 0 || room0 == kSurvived) return send(idx, false);
+        Res s0 = e.savable(0, false);
+        if (s0 != Res::No) {
+            if (s0 == Res::Unknown) note(fmt::format("dash release sent now (look-ahead ran out of time, crash in {})", room0));
+            return send(idx, false);
+        }
+        int maxD = std::min(window, e.baseEnd);
+        for (int d = 1; d <= maxD; ++d) {
+            if (sim::overBudget()) break;
+            int r = e.room(d, false);
+            Res ok = r == kSurvived ? Res::Yes : e.savable(d, false);
+            if (ok == Res::Yes) {
+                ++g_tally.dashHeld;
+                note(fmt::format("dash release held {} tick(s): letting go now drops you into a crash in {} ticks", d, room0));
+                return hold(idx, false, d, false);
+            }
+            if (ok == Res::Unknown) break;
+        }
+        note(fmt::format("dash release sent now: no tick within {} ticks survives (crash in {})", maxD, room0));
+        send(idx, false);
     }
 
     // ---- cube rule: first tick you can still be saved from -------------------
@@ -533,11 +571,10 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         // nothing at all), then your own timing.
         auto plain = e.trace(0, e.startHeld, maxD + look::kNoEffectTicks + 1).pos;
         int yellow = -1;
-        // v2.1.25 (Nathan: held a click on a jump orb until he hit a spike).
-        // A click made while touching an orb is the orb jump; delaying it
-        // skips the orb. So it moves only to a tick that is proven: one click
-        // from there on gets you through the whole look-ahead.
-        bool onOrb = p->m_touchingRings && p->m_touchingRings->count() > 0;
+        // v2.1.26: on an orb too (green orb, Dec 16), a click that would kill
+        // you is held to the first tick you can be saved from. v2.1.25 sent
+        // it if that tick needed more clicks after it; with the hidden player
+        // no longer crashing on the spot, the search can be trusted here.
         for (int d = 0; d <= maxD; ++d) {
             if (e.inputChangesNothing(d, true, tap, plain, look::kNoEffectTicks)) {
                 if (yellow < 0) yellow = d;
@@ -546,10 +583,6 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             Res r = e.savable(d, true, tap);
             if (r == Res::Yes) {
                 if (d == 0) return send(idx, true);
-                if (onOrb && e.room(d, true, tap) != kSurvived) {
-                    note(fmt::format("{} press sent now: on an orb, and a click {} tick(s) later isn't proven to get through", modeName(p), d));
-                    return send(idx, true);
-                }
                 note(fmt::format("{} press held {} tick(s): first tick you can be saved from", modeName(p), d));
                 return hold(idx, true, d, true);
             }
@@ -558,11 +591,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                     note(fmt::format("{} press sent now (look-ahead ran out of time, {} us)", modeName(p), sim::elapsedUs()));
                     return send(idx, true);
                 }
-                if (onOrb) {
-                    note(fmt::format("{} press sent now: on an orb and the look-ahead ran out of time", modeName(p)));
-                    return send(idx, true);
-                }
-                note(fmt::format("{} press held, re-checking every tick (look-ahead ran out of time)", modeName(p)));
+                note(fmt::format("{} press held, re-checking every tick (look-ahead ran out of time at +{})", modeName(p), d));
                 return startRecheck(idx, true, window);
             }
         }
@@ -946,7 +975,9 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                     pr.pos[0][pr.firstOff[0]].x, pr.pos[0][pr.firstOff[0]].y);
                 pr.reported = true;
             }
-            if (pr.death != INT_MAX && rel == pr.death + 1 && pr.firstOff[0] < 0) {
+            if (pr.death != INT_MAX && rel == pr.death + 1 && (pr.firstOff[0] < 0 || pr.firstOff[0] == 1000)
+                && !p->m_isDead) {
+                ++st.falseDeaths;
                 log::warn("PIB check: the hidden player crashed {} ticks after your last input{}, but you're still alive",
                     pr.death, pr.killer);
             }
@@ -999,12 +1030,12 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         st.lastLog = g_tick;
         std::string steps;
         for (auto const& [k, n] : st.steps) steps += fmt::format(" [{}: {}]", k, n);
-        log::info("PIB stats: {} predictions; matched 10 ticks: as-is {}, without reloading {}, no re-press {}; "
+        log::info("PIB stats: {} predictions; matched 10 ticks: as-is {}, without reloading {}, old re-press {}; "
             "off on the first tick: {}, {}, {}; node position differs from physics position {}/{}; "
-            "player updates per tick:{}; hidden player wall/block deaths: {}",
+            "player updates per tick:{}; hidden player wall/block deaths: {}; hidden crashes you lived through: {}",
             st.predictions, st.matched[0], st.matched[1], st.matched[2],
             st.offAt1[0], st.offAt1[1], st.offAt1[2], st.interp, st.interpChecks, steps,
-            sim::wallDeaths);
+            sim::wallDeaths, st.falseDeaths);
         sim::wallDeaths = 0;
         st = Stats{};
         st.lastLog = g_tick;
