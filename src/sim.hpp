@@ -285,7 +285,7 @@ namespace look {
         // and put back the press state it changes.
         if (auto* arr = p->m_touchingRings) arr->removeAllObjects();
         p->m_holdingButtons[static_cast<int>(PlayerButton::Jump)] = false;
-        if (s.held) p->pushButton(PlayerButton::Jump);
+        if (s.held && !p->m_isSpider) p->pushButton(PlayerButton::Jump); // a held spider would teleport again
         p->m_holdingButtons[static_cast<int>(PlayerButton::Jump)] = s.held;
         heldNow = s.held;
         p->m_jumpBuffered = s.jumpBuffered;
@@ -436,7 +436,11 @@ namespace look {
             sim::used.clear();
             sim::ringUses.clear();
             heldNow = false;
-            if (held && rawHeld) {
+            // Spider: pressing a button that's already held makes the hidden
+            // spider teleport again, so its path left yours right after
+            // the prediction (v2.1.15; Dec 15 log: starting held without a
+            // re-press matched 21 of 22 spider predictions, pressing 15).
+            if (held && (rawHeld || p->m_isSpider)) {
                 sim::player->m_holdingButtons[static_cast<int>(PlayerButton::Jump)] = true;
                 heldNow = true;
             } else if (held) {

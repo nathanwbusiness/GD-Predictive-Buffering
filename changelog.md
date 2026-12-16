@@ -1,3 +1,12 @@
+# v2.1.15
+- Spider: the hidden player no longer presses an already-held button when it starts or rewinds. Nathan's Dec 15 log showed the spider prediction leaving your path 1-2 ticks after almost every input (15 of 22 matched with the old method, 21 of 22 when starting held without a press). In a spider that second press made it teleport again, so every "first tick you can be saved from" in spider parts was judged from a wrong path. Other modes are unchanged.
+
+# v2.1.14
+- Fixed the hidden player moving at half speed after a click (found in Nathan's Dec 11 log: 38 of 106 logged inputs had the hidden player move 0.52 per tick instead of 1.05 for the whole prediction). With Click Between Steps on, a click gets a half-size update, and these come in pairs; the step-size learner took "two equal in a row" as the real size and locked onto the half size until two full ones came. It now uses the most common size of the last 32 updates.
+
+# v2.1.13
+- Always-on play summary in the Geode log (no Debug Graph needed): every ~10 s of play with inputs, and on each death or quit, one "PIB summary" line: how many inputs were decided, how many went through as you pressed, how many were held and by how many ticks on average, how many times the look-ahead ran out of time (the mod then falls back to your own timing, which is what "the mod does nothing" looks like), decision time average and max, held re-checks skipped, and rescue releases. Behaviour is unchanged. This is evidence-gathering so the next fixes can be aimed at what actually happens in play.
+
 # v2.1.12
 - Wave: pointless clicks (Nathan's rule). For a click on a tick, the mod now simulates holding it until the tick before it would hit something, then letting go. If that ends up on the same path (same height, same direction, within 0.25 s) as never clicking, the click does nothing lasting, so it isn't sent there: it waits for the first later tick in the window where it does something and you can be saved, or goes through on your timing if there is none. Those ticks are blue on the Debug Graph.
 

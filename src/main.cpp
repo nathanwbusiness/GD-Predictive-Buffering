@@ -238,6 +238,35 @@ namespace {
         log::info("PIB: {}", why);
         g_lastWhy = std::move(why);
     }
+
+    // Always-on, tiny summary of how the mod behaves in real play (logged
+    // every ~10 s of play while inputs happen), so one playtest's log shows
+    // how often decisions were held, and how often the look-ahead ran out of
+    // time and the mod had to fall back to your own timing.
+    struct Tally {
+        int decisions = 0, sentNow = 0, held = 0, outOfTime = 0;
+        long long heldTicks = 0, totalUs = 0, maxUs = 0;
+        int recheckSkipped = 0, recheckUnknown = 0, rescues = 0;
+        std::map<std::string, int> byMode;
+        int lastLogTick = 0;
+    };
+    Tally g_tally;
+
+    void flushTally(bool force) {
+        auto& t = g_tally;
+        if (t.decisions == 0 && t.rescues == 0) return;
+        if (!force && g_tick - t.lastLogTick < 2400) return;
+        std::string modes;
+        for (auto const& [m, n] : t.byMode) modes += fmt::format(" {}={}", m, n);
+        log::info("PIB summary: {} inputs decided (sent as you pressed {}, held {} by {:.1f} ticks on average, "
+            "look-ahead ran out of time on {}); decision time avg {} us, max {} us; held re-checks skipped for "
+            "lack of time {}, unanswered {}; rescue releases {}; by mode:{}",
+            t.decisions, t.sentNow, t.held, t.held ? double(t.heldTicks) / t.held : 0.0, t.outOfTime,
+            t.decisions ? t.totalUs / t.decisions : 0, t.maxUs, t.recheckSkipped, t.recheckUnknown,
+            t.rescues, modes);
+        t = Tally{};
+        t.lastLogTick = g_tick;
+    }
 }
 
 namespace {
@@ -434,6 +463,23 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     }
 
     void decide(int idx, PlayerObject* p, bool target) {
+        auto started = sim::Clock::now();
+        sim::timedOut = false;
+        sim::steps = 0;
+        decideInner(idx, p, target);
+        auto& t = g_tally;
+        auto us = std::chrono::duration_cast<std::chrono::microseconds>(sim::Clock::now() - started).count();
+        auto& b = g_buf[idx];
+        ++t.decisions;
+        t.totalUs += us;
+        t.maxUs = std::max<long long>(t.maxUs, us);
+        t.byMode[modeName(p)]++;
+        if (sim::timedOut || sim::Clock::now() > sim::hardDeadline) ++t.outOfTime;
+        if (b.pending) { ++t.held; t.heldTicks += b.recheck ? 0 : b.wait; }
+        else ++t.sentNow;
+    }
+
+    void decideInner(int idx, PlayerObject* p, bool target) {
         if (target) {
             if (p->m_isDart && !onDashOrb(p)) return decideWave(idx, p, true);
             return decideCube(idx, p);
@@ -494,7 +540,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             return send(idx, b.target);
         }
         long long left = kFrameUs - g_frameUsedUs;
-        if (left <= 0) return;
+        if (left <= 0) { ++g_tally.recheckSkipped; return; }
         sim::startClock(left, left + 2000);
         Res r;
         {
@@ -502,6 +548,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             r = e.ok ? e.savable(0, b.target, !b.realHeld) : Res::Yes;
         }
         g_frameUsedUs += sim::elapsedUs();
+        if (r == Res::Unknown) ++g_tally.recheckUnknown;
         if (r == Res::Yes) {
             note(fmt::format("{} press sent: you can be saved now", modeName(p)));
             send(idx, b.target);
@@ -660,6 +707,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             note(fmt::format("{}: let go for you (the only way to survive, on the last tick it works); {}",
                 modeName(p), info));
             send(idx, false);
+            ++g_tally.rescues;
             b.rescued = true;
         }
     }
@@ -732,6 +780,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             if (b.gdHeld && b.realHeld && releaseMatters(p)) rescueCheck(idx, p);
         }
         if (debugGraph() && applies(m_player1)) { predictionCheck(m_player1); logStats(); }
+        flushTally(false);
         if (isLastTick) {
             drawDebugGraph();
             g_frameUsedUs = 0; // a new frame starts
@@ -1046,9 +1095,24 @@ class $modify(PIBPlayer, PlayerObject) {
         if (!sim::running && this != sim::player && dt > 0.f && m_gameLayer && this == m_gameLayer->m_player1) {
             // A click with Click Between Steps on gets a short update of its
             // own; the hidden player keeps the normal step size.
-            static float lastDt = 0.f;
-            if (dt == lastDt) sim::stepDt = dt;
-            lastDt = dt;
+            // v2.1.14: the most common of the last 32 update sizes. The old
+            // "two equal in a row" rule locked onto the half-size updates
+            // that follow a click (they come in pairs), and the hidden
+            // player then moved at half speed for the next prediction
+            // (38 of 106 inputs in the Dec 11 log).
+            static float recent[32] = {};
+            static int pos = 0, filled = 0;
+            recent[pos] = dt;
+            pos = (pos + 1) % 32;
+            filled = std::min(filled + 1, 32);
+            float best = sim::stepDt;
+            int bestN = 0;
+            for (int i = 0; i < filled; ++i) {
+                int n = 0;
+                for (int j = 0; j < filled; ++j) n += recent[j] == recent[i];
+                if (n > bestN || (n == bestN && recent[i] > best)) { bestN = n; best = recent[i]; }
+            }
+            if (filled >= 8) sim::stepDt = best;
             ++g_updatesSinceCmd;
             g_lastDt = dt;
             if (g_in.active) {
@@ -1154,12 +1218,14 @@ class $modify(PIBPlayLayer, PlayLayer) {
     }
 
     void resetLevel() {
+        flushTally(true);
         clearState();
         PlayLayer::resetLevel();
         g_resetTick = g_tick;
     }
 
     void onQuit() {
+        flushTally(true);
         resetAll();
         PlayLayer::onQuit();
     }
