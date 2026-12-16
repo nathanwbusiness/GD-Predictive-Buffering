@@ -979,6 +979,26 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         hold(idx, target, pick, false);
     }
 
+    // ---- the hidden player changes nothing in the level ------------------------
+    // v2.1.33 (Nathan: the look-ahead player clicked toggle orbs when you
+    // jumped). A toggle or spawn orb runs its group action from the
+    // player's touch, and the hidden player touches it too. While the
+    // look-ahead runs nothing else in the game is moving, so every group
+    // toggle, group spawn and touch-trigger raised right now is the hidden
+    // player's: drop them all.
+    void toggleGroupTriggered(int group, bool activate, gd::vector<int> const& remapKeys, int triggerID, int controlID) {
+        if (sim::running) return;
+        GJBaseGameLayer::toggleGroupTriggered(group, activate, remapKeys, triggerID, controlID);
+    }
+    void spawnGroup(int group, bool ordered, double delay, gd::vector<int> const& remapKeys, int triggerID, int controlID) {
+        if (sim::running) return;
+        GJBaseGameLayer::spawnGroup(group, ordered, delay, remapKeys, triggerID, controlID);
+    }
+    void playerTouchedTrigger(PlayerObject* player, EffectGameObject* object) {
+        if (sim::running) return;
+        GJBaseGameLayer::playerTouchedTrigger(player, object);
+    }
+
     // ---- the hidden player only touches what we can simulate ------------------
     void collisionCheckObjects(PlayerObject* player, std::vector<GameObject*>* objects, int count, float dt) {
         if (!sim::running || player != sim::player || !objects) {
