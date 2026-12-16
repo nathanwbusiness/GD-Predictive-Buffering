@@ -1,3 +1,6 @@
+# v2.1.15
+- Spider: the hidden player no longer presses an already-held button when it starts or rewinds. Nathan's Dec 15 log showed the spider prediction leaving your path 1-2 ticks after almost every input (15 of 22 matched with the old method, 21 of 22 when starting held without a press). In a spider that second press made it teleport again, so every "first tick you can be saved from" in spider parts was judged from a wrong path. Other modes are unchanged.
+
 # v2.1.14
 - Fixed the hidden player moving at half speed after a click (found in Nathan's Dec 11 log: 38 of 106 logged inputs had the hidden player move 0.52 per tick instead of 1.05 for the whole prediction). With Click Between Steps on, a click gets a half-size update, and these come in pairs; the step-size learner took "two equal in a row" as the real size and locked onto the half size until two full ones came. It now uses the most common size of the last 32 updates.
 
