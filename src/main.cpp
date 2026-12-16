@@ -283,7 +283,7 @@ namespace {
         // "No way out" verdicts that were sent through, checked against what
         // really happened: did you live through the whole look-ahead?
         int doomed = 0, doomedSurvived = 0, doomedDied = 0, doomedFar = 0;
-        int oneGoHeld = 0, dashHeld = 0;
+        int oneGoHeld = 0, dashHeld = 0, longHoldVetoed = 0;
         int reachHeld = 0, reachDoomed = 0, reachUnsure = 0;
         int slackHeld = 0, slackSent = 0, slackUnsure = 0, slackFar = 0;
         int dpOverrides = 0, dpUnsure = 0, dpExactNo = 0; // wave: exact search vs the quick one
@@ -306,12 +306,12 @@ namespace {
             "lack of time {}, unanswered {}; rescue releases {}; look-ahead steps avg {} max {}; "
             "judged 'no way out' {} (of which far away and ignored {}), then you survived {}, died {}; "
             "exact search: said no way out {}, found a way where the quick one said none {}, unsure {}; "
-            "wave dead-end check: held {}, no way found {}, unsure {}; wave one-go held {}; dash releases held {}; wave slack: held {}, sent as pressed {}, unsure {}, crash too far {}; by mode:{}",
+            "wave dead-end check: held {}, no way found {}, unsure {}; wave one-go held {} (long holds cancelled {}); dash releases held {}; wave slack: held {}, sent as pressed {}, unsure {}, crash too far {}; by mode:{}",
             t.decisions, t.sentNow, t.held, t.held ? double(t.heldTicks) / t.held : 0.0, t.outOfTime,
             t.decisions ? t.totalUs / t.decisions : 0, t.maxUs, t.recheckSkipped, t.recheckUnknown,
             t.rescues, t.decisions ? t.stepsTotal / t.decisions : 0, t.stepsMax, t.doomed, t.doomedFar,
             t.doomedSurvived, t.doomedDied, t.dpExactNo, t.dpOverrides, t.dpUnsure,
-            t.reachHeld, t.reachDoomed, t.reachUnsure, t.oneGoHeld, t.dashHeld, t.slackHeld, t.slackSent, t.slackUnsure, t.slackFar, modes);
+            t.reachHeld, t.reachDoomed, t.reachUnsure, t.oneGoHeld, t.longHoldVetoed, t.dashHeld, t.slackHeld, t.slackSent, t.slackUnsure, t.slackFar, modes);
         // v2.1.30: where the look-ahead's time went (cycle counters, scaled
         // to real time against the wall clock over the same stretch).
         {
@@ -765,8 +765,8 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             // window, but an input a little later does, the input waits for
             // the first such tick. Proven both ways: "dead end" only counts
             // when no path was thrown away.
+            std::vector<Res> rc; // kept for the long-hold check below (v2.1.36)
             {
-                std::vector<Res> rc;
                 int deadAt = -1;
                 int W = std::min(fullWindow, e.baseEnd);
                 if (room0 != kSurvived && e.reach(target, W, kReachH, kReachCap, true, rc, &deadAt) && !rc.empty()) {
@@ -819,6 +819,22 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                     if (r > bestRoom) { bestRoom = r; bestD = d; }
                 }
                 bool longHold = found < 0 && bestD > 0 && bestRoom >= kLongHold && bestRoom >= room0 + kLongGain;
+                // v2.1.36 (Nathan, Dénouement zigzag: 23 of 40 deaths): the
+                // longest single hold is only a guess. If the multi-click
+                // search proves your own timing has a way through, or proves
+                // the long-hold tick is a dead end, the delay is cancelled.
+                // Votes 3-0: veto, don't redirect (a reach "yes" doesn't say
+                // your next press fits it).
+                if (longHold && !rc.empty()) {
+                    bool ownOk = rc[0] == Res::Yes;
+                    bool deadEnd = bestD < static_cast<int>(rc.size()) && rc[bestD] == Res::No;
+                    if (ownOk || deadEnd) {
+                        ++g_tally.longHoldVetoed;
+                        note(fmt::format("wave {}: long hold to +{} cancelled ({}); your timing goes through", what, bestD,
+                            ownOk ? "there's a way through from your own timing" : "that tick is a proven dead end"));
+                        longHold = false;
+                    }
+                }
                 if (found > 0 || longHold) {
                     int at = found > 0 ? found : bestD;
                     ++g_tally.oneGoHeld;
