@@ -1,3 +1,6 @@
+# v2.1.13
+- Always-on play summary in the Geode log (no Debug Graph needed): every ~10 s of play with inputs, and on each death or quit, one "PIB summary" line: how many inputs were decided, how many went through as you pressed, how many were held and by how many ticks on average, how many times the look-ahead ran out of time (the mod then falls back to your own timing, which is what "the mod does nothing" looks like), decision time average and max, held re-checks skipped, and rescue releases. Behaviour is unchanged. This is evidence-gathering so the next fixes can be aimed at what actually happens in play.
+
 # v2.1.12
 - Wave: pointless clicks (Nathan's rule). For a click on a tick, the mod now simulates holding it until the tick before it would hit something, then letting go. If that ends up on the same path (same height, same direction, within 0.25 s) as never clicking, the click does nothing lasting, so it isn't sent there: it waits for the first later tick in the window where it does something and you can be saved, or goes through on your timing if there is none. Those ticks are blue on the Debug Graph.
 
