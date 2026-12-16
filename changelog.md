@@ -1,3 +1,6 @@
+# v2.1.23
+- Wave test 1 (Nathan: clicking all through the window mostly died, sometimes lived). His log showed the v2.1.21 rule only held a click when one input survives the whole 0.6 s look-ahead; at the end of the corridor, holding on crashes anyway, so for most clicks no tick qualified and the click went through as pressed. Now it also takes the tick where one held input lasts longest, if that is at least 36 ticks and at least 16 more than your own timing (spam sections never have a single hold that long, so they're left alone). The debug log says why when no tick qualifies.
+
 # v2.1.22
 - Debug Graph rebuilt so every color is a simulated fact with one plain meaning (Nathan: the old colors were mostly wrong and he couldn't tell how they were calculated). Each dot is "if you click on this tick":
   - **green**: hold from there on, with no more clicks, and you live through the whole look-ahead;

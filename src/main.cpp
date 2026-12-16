@@ -302,6 +302,8 @@ namespace {
     // is not acted on (your timing wins).
     constexpr int kWaveMaxHold = 12;
     constexpr int kTrustedDoom = 28;
+    constexpr int kLongHold = 36;      // one-go rule: a single held input must last this many ticks
+    constexpr int kLongGain = 16;      // ... and this many more than your own timing
     constexpr int kOneGoNear = 48;     // one-go rule: your input crashes within this many ticks
     constexpr int kSlackH = 24;        // wave slack search: ticks after the window
     constexpr size_t kSlackCap = 40;   // wave slack search: different paths kept per tick
@@ -616,18 +618,29 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             // That's proven (it simulates holding all the way), so it may use
             // the whole window.
             if (room0 != kSurvived && room0 <= kOneGoNear) {
-                int found = -1;
+                // First tick where one input and nothing else lives through
+                // the whole look-ahead; failing that, the tick where a single
+                // held input lasts longest, if that's a long time (the end of
+                // a tight stretch often comes before the look-ahead's end:
+                // v2.1.22 found no tick on wave test 1 for that reason).
+                int found = -1, bestD = -1, bestRoom = room0;
                 for (int d = 1; d <= std::min(fullWindow, e.baseEnd); ++d) {
                     if (sim::overBudget()) break;
                     int r = e.room(d, target);
                     if (r < 0) break;
                     if (r == kSurvived) { found = d; break; }
+                    if (r > bestRoom) { bestRoom = r; bestD = d; }
                 }
-                if (found > 0) {
+                bool longHold = found < 0 && bestD > 0 && bestRoom >= kLongHold && bestRoom >= room0 + kLongGain;
+                if (found > 0 || longHold) {
+                    int at = found > 0 ? found : bestD;
                     ++g_tally.oneGoHeld;
-                    note(fmt::format("wave {} held {} tick(s): holding from then on gets through, holding from now crashes in {}", what, found, room0));
-                    return hold(idx, target, found, false);
+                    note(fmt::format("wave {} held {} tick(s): one input from then on lasts {}, from now only {}",
+                        what, at, found > 0 ? std::string("the whole look-ahead") : fmt::format("{} ticks", bestRoom), room0));
+                    return hold(idx, target, at, false);
                 }
+                note(fmt::format("wave {}: no tick in {} ticks lasts long enough (now {}, best {} at +{})",
+                    what, std::min(fullWindow, e.baseEnd), room0, bestRoom, bestD));
             }
             // v2.1.20 (replaces the older wave rules): compare how much room
             // each timing in the window leaves you. Hold your input only to
