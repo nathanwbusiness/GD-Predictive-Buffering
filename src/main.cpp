@@ -1216,6 +1216,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             gc.reachTick = -1000;
             gc.layer = this;
             gc.serial = g_inputSerial;
+            look::Engine::clearShared();
         }
         sim::startClock(kDebugUs, kDebugUs + 1000);
         {
@@ -1223,6 +1224,8 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             // how wide the gap after the last dot is.
             look::Engine e(this, p, b.gdHeld, 2 * window + kTightGap + 1, horizonFor(p));
             if (e.ok) {
+                e.useShared(g_tick);
+                look::Engine::trimShared();
                 // You left the predicted path (a moving block, a portal...):
                 // start over.
                 auto it = gc.pos.find(g_tick);
@@ -1234,6 +1237,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                     gc.green.clear();
                     gc.reach.clear();
                     gc.reachTick = -1000;
+                    look::Engine::clearShared();
                 }
                 std::erase_if(gc.reach, [](auto const& kv) { return kv.first < g_tick; });
                 std::erase_if(gc.color, [](auto const& kv) { return kv.first < g_tick; });
