@@ -1,3 +1,6 @@
+# v2.1.18
+- Pointless-click rule (v2.1.12) only applies when the click-now path would hit something within 12 ticks. In the Dec 15 log it delayed six clicks in a row by 16 ticks at the level start, in open space. Three reviewers voted on the wave changes: caps and ignoring far-off "no way out" passed 2-1 each; removing this rule outright failed 1-2, and "only when the obstacle is near" was the fix two of them proposed. Per-mode switches failed 0-3.
+
 # v2.1.17
 - The rescue release is gone (Nathan's request, Dec 16). The mod now never presses or releases for you in any mode: it only holds back a press or release you made, by up to the buffer window (wave: up to 12 ticks). v2.1.16's "rescue only within 24 ticks" rule is dropped with it.
 

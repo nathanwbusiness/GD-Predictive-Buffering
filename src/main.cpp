@@ -639,7 +639,11 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         // on the Debug Graph), else your timing.
         {
             auto plain = e.trace(0, e.startHeld, window + 200).pos;
-            if (!sim::overBudget() && pointlessClick(e, 0, target, plain)) {
+            // Only when the obstacle is close (2 of 3 reviewers, Dec 16): in
+            // open space a click isn't "pointless", it's just early.
+            constexpr int kPointlessNear = 12;
+            if (!sim::overBudget() && room0 != kSurvived && room0 <= kPointlessNear &&
+                pointlessClick(e, 0, target, plain)) {
                 for (int d = 1; d <= maxD && !sim::overBudget(); ++d) {
                     if (pointlessClick(e, d, target, plain)) continue;
                     Res r = e.savable(d, target);
