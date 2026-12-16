@@ -243,6 +243,7 @@ namespace look {
 
     // Frontier buffers for the exact wave search (Engine::dp).
     inline std::vector<Snap> dpCur, dpNxt, dpPool;
+    inline std::vector<unsigned> dpMaskCur, dpMaskPool;
 
     inline void releaseSnaps() {
         for (auto& v : levels) for (auto& s : v) if (s.cp) s.cp->release();
@@ -731,6 +732,77 @@ namespace look {
                 std::swap(dpCur, dpNxt);
             }
             return Res::Yes;
+        }
+
+        // Slack (v2.1.20): how much room you have left if the input lands on
+        // tick d, for every d in 0..W at once. One search for all of them:
+        // the no-input path spawns an "input here" path on each tick, every
+        // path then may hold or let go on every tick, paths that end up in
+        // the same spot merge and remember which d's reach them. After W + H
+        // ticks, out[d] is the number of different spots still alive that
+        // input d can reach: a wide corridor has many, a frame-perfect one
+        // has one or two, none means it's lost. Returns false when it can't
+        // tell (too many different paths, as in open space, or out of time).
+        bool slack(bool target, int W, int H, size_t cap, std::vector<int>& out) {
+            W = std::min({W, baseEnd, 30});
+            if (W < 0) return false;
+            out.assign(W + 1, 0);
+            cut = false;
+            if (sim::overBudget()) return false;
+            if (dpCur.size() < cap + 1) dpCur.resize(cap + 1);
+            if (dpPool.size() < cap * 2 + 2) dpPool.resize(cap * 2 + 2);
+            dpMaskCur.assign(cap + 1, 0);
+            dpMaskPool.assign(cap * 2 + 2, 0);
+            size_t n = 0;
+            int T = W + H;
+            std::vector<std::pair<uint64_t, size_t>> seen;
+            for (int t = 0; t < T; ++t) {
+                size_t m = 0;
+                seen.clear();
+                bool full = false;
+                auto add = [&](unsigned mask) {
+                    uint64_t key = dpKey(t + 1);
+                    for (auto& pr : seen) {
+                        if (pr.first == key) { dpMaskPool[pr.second] |= mask; return true; }
+                    }
+                    if (m >= cap * 2 + 1) { full = true; return false; }
+                    save(dpPool[m]);
+                    if (!dpPool[m].cp) return false;
+                    dpMaskPool[m] = mask;
+                    seen.push_back({key, m});
+                    ++m;
+                    return true;
+                };
+                for (size_t i = 0; i < n; ++i) {
+                    for (int w = 0; w < 2; ++w) {
+                        if (sim::overBudget()) return false;
+                        load(dpCur[i]);
+                        St st = step(w != 0, t);
+                        if (st == St::Timeout || st == St::Unknown) return false;
+                        if (st == St::Died) continue;
+                        if (!add(dpMaskCur[i])) return false;
+                    }
+                }
+                if (t <= W && has(t)) {
+                    if (sim::overBudget()) return false;
+                    load(levels[0][t]);
+                    St st = step(target, t);
+                    if (st == St::Timeout || st == St::Unknown) return false;
+                    if (st == St::Alive && !add(1u << t)) return false;
+                }
+                if (full) return false;
+                if (m == 0) return true; // nothing lives: every d is lost
+                if (m > cap) return false; // too many different paths: open space
+                for (size_t j = 0; j < m; ++j) {
+                    std::swap(dpCur[j], dpPool[j]);
+                    dpMaskCur[j] = dpMaskPool[j];
+                }
+                n = m;
+            }
+            for (size_t j = 0; j < n; ++j)
+                for (int d = 0; d <= W; ++d)
+                    if ((dpMaskCur[j] >> d) & 1u) ++out[d];
+            return true;
         }
 
         bool has(int d) const { return ok && d >= 0 && d <= baseEnd; }
