@@ -103,6 +103,79 @@ namespace sim {
     inline bool isSim(PlayerObject* p) { return running && p && p == player; }
     inline bool wasUsed(GameObject* o) { return std::find(used.begin(), used.end(), o) != used.end(); }
 
+    // Player fields that a practice checkpoint doesn't keep but that decide
+    // what the next ticks do: press state, orbs used, dash, slopes, the
+    // last-collision memory, timers (block-hit forgiveness after a flip) and
+    // the game's state counters. v2.1.25 and earlier lost these on every
+    // snapshot load and never copied them from your player, so the hidden
+    // player could dash forever, forget a slope, or start a tick with a
+    // collision memory you don't have.
+#define PIB_EXTRA_FIELDS(X) \
+    X(m_jumpBuffered) X(m_stateRingJump) X(m_wasJumpBuffered) X(m_wasRobotJump) \
+    X(m_stateJumpBuffered) X(m_statePreJump) X(m_touchedRing) X(m_touchedCustomRing) \
+    X(m_touchedGravityPortal) X(m_brokeBlockSincePress) X(m_touchedPad) \
+    X(m_ringJumpedSincePress) X(m_usedRingThisStep) X(m_usedRings) X(m_touchedRings) \
+    X(m_isDashing) X(m_dashX) X(m_dashY) X(m_dashAngle) X(m_dashStartTime) X(m_dashRing) \
+    X(m_lastCollisionBottom) X(m_lastCollisionTop) X(m_lastCollisionLeft) X(m_lastCollisionRight) \
+    X(m_prevCollisionBottom) X(m_prevCollisionTop) X(m_wasCollidingTopOrBottom) \
+    X(m_touchingGround) X(m_wasTouchingGround) X(m_isRising) X(m_hasStartedFalling) \
+    X(m_landedSinceFlip) X(m_lastGroundObject) X(m_preLastGroundObject) X(m_lastLandTime) \
+    X(m_lastJumpTime) X(m_lastFlipTime) X(m_lastSpiderFlipTime) X(m_totalTime) \
+    X(m_isCollidingWithSlope) X(m_noPotentialSlope) X(m_currentPotentialSlope) \
+    X(m_currentSlope) X(m_currentSlope2) X(m_slopeCenterOffset) X(m_collidingWithSlopeId) \
+    X(m_slopeIsDownhill) X(m_slopeAngleRadians) X(m_slopeAngle) X(m_isOnSlope) X(m_wasOnSlope) \
+    X(m_slopeVelocity) X(m_slopeSlidingMaybeRotated) X(m_slopeStartTime) \
+    X(m_yVelocityBeforeSlope) X(m_slopeRotation) X(m_currentSlopeYVelocity) \
+    X(m_lastSlopeSnapY) X(m_lastSlopeSnapOffset) X(m_lastSlopeSnapAtFarEdge) \
+    X(m_lastSlopeSnapAtNearEdge) X(m_isCurrentSlopeTop) X(m_slopeSpeedBonus) X(m_slopeEndTime) \
+    X(m_stateOnGround) X(m_stateBoostY) X(m_stateBoostX) X(m_stateNoWallPush) X(m_stateScale) \
+    X(m_stateNoAutoJump) X(m_stateDartSlide) X(m_stateHitHead) X(m_stateFlipGravity) \
+    X(m_gravityMod) X(m_stateForce) X(m_stateForceVector)
+
+    struct Extras {
+#define PIB_X_DECL(f) decltype(PlayerObject::f) f{};
+        PIB_EXTRA_FIELDS(PIB_X_DECL)
+#undef PIB_X_DECL
+        float rotation = 0.f;
+
+        void grab(PlayerObject* p) {
+#define PIB_X_GRAB(f) f = p->f;
+            PIB_EXTRA_FIELDS(PIB_X_GRAB)
+#undef PIB_X_GRAB
+            rotation = p->getRotation();
+        }
+        void put(PlayerObject* p) const {
+#define PIB_X_PUT(f) p->f = f;
+            PIB_EXTRA_FIELDS(PIB_X_PUT)
+#undef PIB_X_PUT
+            if (p->getRotation() != rotation) p->setRotation(rotation);
+        }
+    };
+
+    inline void clearLogs(PlayerObject* p) {
+        for (auto* d : {p->m_collisionLogTop, p->m_collisionLogBottom, p->m_collisionLogLeft, p->m_collisionLogRight})
+            if (d) d->removeAllObjects();
+    }
+
+    // What the game does to every player at the start of each tick, after
+    // your input and before moving it (GJBaseGameLayer::update): orbs not
+    // touched lately are forgotten, the per-tick collision memory is wiped
+    // and the last tick's top/bottom hits become "previous". The hidden
+    // player never did this (v2.1.25 and earlier): once a block was in both
+    // its top and bottom memory, every tick after counted as a squeeze, and
+    // 80 of 200 logged inputs had it "crash" on the spot while you lived.
+    inline void beginTick(PlayerObject* p) {
+        p->resetTouchedRings(false);
+        clearLogs(p);
+        p->m_prevCollisionBottom = p->m_lastCollisionBottom;
+        p->m_prevCollisionTop = p->m_lastCollisionTop;
+        p->m_lastCollisionBottom = -1;
+        p->m_lastCollisionTop = -1;
+        p->m_lastCollisionLeft = -1;
+        p->m_lastCollisionRight = -1;
+        p->m_totalTime += stepDt;
+    }
+
     inline void copyState(PlayerObject* real) {
         player->copyAttributes(real);
         player->m_isDead = false;
@@ -128,6 +201,10 @@ namespace sim {
         player->m_disablePlayerSqueeze = real->m_disablePlayerSqueeze;
         player->m_enable22Changes = real->m_enable22Changes;
         player->m_enableImpulseFix = real->m_enableImpulseFix;
+        Extras e;
+        e.grab(real);
+        e.put(player);
+        clearLogs(player);
     }
 
     enum class Kind { Ignore, Keep, Stop };
@@ -213,18 +290,13 @@ namespace look {
     inline constexpr int kDenseTicks = 60;     // wave: every tick this close to a crash is tried
     inline constexpr int kWaveFollowUps = 16;  // wave needs more clicks over its longer look-ahead
     inline constexpr int kOffsets[] = {1, 2, 3, 5, 7, 10, 14, 19, 25, 32, 40, 50, 62, 76, 92};
-    inline constexpr int kPerOrb = 5;        // press timings tried per stretch of orb contact
-    inline constexpr int kOrbTries = 10;
+    inline constexpr int kPerOrb = 12;        // press timings tried per stretch of orb contact
+    inline constexpr int kOrbTries = 24;
 
     struct Snap {
         PlayerCheckpoint* cp = nullptr;
         bool held = false;
-        // Press state a checkpoint doesn't keep (load() presses the button
-        // again to restore holding, then puts these back).
-        bool jumpBuffered = false, wasJumpBuffered = false, preJump = false;
-        bool ringJumpedSincePress = false, brokeBlockSincePress = false, stateRingJump = false;
-        unsigned char stateJumpBuffered = 0;
-        std::unordered_set<int> usedRings;
+        sim::Extras ex; // what the checkpoint doesn't keep
         size_t used = 0, rings = 0;
         std::vector<CCObject*> touching;
     };
@@ -262,14 +334,7 @@ namespace look {
         auto* p = sim::player;
         p->saveToCheckpoint(s.cp);
         s.held = heldNow;
-        s.jumpBuffered = p->m_jumpBuffered;
-        s.wasJumpBuffered = p->m_wasJumpBuffered;
-        s.preJump = p->m_statePreJump;
-        s.ringJumpedSincePress = p->m_ringJumpedSincePress;
-        s.brokeBlockSincePress = p->m_brokeBlockSincePress;
-        s.stateRingJump = p->m_stateRingJump;
-        s.stateJumpBuffered = p->m_stateJumpBuffered;
-        s.usedRings = p->m_usedRings;
+        s.ex.grab(p);
         s.used = sim::used.size();
         s.rings = sim::ringUses.size();
         s.touching.clear();
@@ -289,25 +354,18 @@ namespace look {
         if (lend) gm->m_playLayer = nullptr;
         p->m_maybeIsColliding = false;
         p->m_isDead = false;
-        // A checkpoint doesn't keep that the button is held (the wave went
-        // down after every load), so press it again, with no orbs in reach,
-        // and put back the press state it changes.
-        if (auto* arr = p->m_touchingRings) arr->removeAllObjects();
-        p->m_holdingButtons[static_cast<int>(PlayerButton::Jump)] = false;
-        if (s.held && !p->m_isSpider) p->pushButton(PlayerButton::Jump); // a held spider would teleport again
+        // A checkpoint doesn't keep that the button is held, nor the press
+        // state, dash, slope and timers: put them back as they were. (v2.1.4
+        // to v2.1.25 pressed the button again instead, which could fire an
+        // orb or jump that you never did.)
         p->m_holdingButtons[static_cast<int>(PlayerButton::Jump)] = s.held;
         heldNow = s.held;
-        p->m_jumpBuffered = s.jumpBuffered;
-        p->m_wasJumpBuffered = s.wasJumpBuffered;
-        p->m_statePreJump = s.preJump;
-        p->m_ringJumpedSincePress = s.ringJumpedSincePress;
-        p->m_brokeBlockSincePress = s.brokeBlockSincePress;
-        p->m_stateRingJump = s.stateRingJump;
-        p->m_stateJumpBuffered = s.stateJumpBuffered;
-        p->m_usedRings = s.usedRings;
+        s.ex.put(p);
+        sim::clearLogs(p);
         sim::used.resize(s.used);
         sim::ringUses.resize(s.rings);
         if (auto* arr = p->m_touchingRings) {
+            arr->removeAllObjects();
             for (auto* o : s.touching) arr->addObject(o);
         }
         sim::died = false;
@@ -324,6 +382,7 @@ namespace look {
     inline St step(bool want, int t) {
         sim::curTick = t;
         setButton(want);
+        sim::beginTick(sim::player);
         sim::player->m_maybeIsColliding = false;
         sim::player->update(sim::stepDt);
         sim::owner->checkCollisions(sim::player, sim::stepDt, false);
@@ -452,9 +511,9 @@ namespace look {
         bool recording = false;                   // plan(): note the follow-ups that work
         std::vector<std::pair<int, int>> chain;   // (tick, action) of the follow-ups found
 
-        // rawHeld (diagnostics): set the hidden player's button state directly
-        // instead of pressing it, so starting held can't trigger a jump.
-        Engine(GJBaseGameLayer* gl, PlayerObject* p, bool held, int window, int h = kHorizon, bool rawHeld = false)
+        // repress (diagnostics, the v2.1.25 way): start a held button by
+        // pressing it again instead of copying your press state as it is.
+        Engine(GJBaseGameLayer* gl, PlayerObject* p, bool held, int window, int h = kHorizon, bool repress = false)
             : startHeld(held), horizon(h) {
             if (!p || !sim::ensure(gl)) return;
             sim::copyState(p);
@@ -465,15 +524,15 @@ namespace look {
             sim::used.clear();
             sim::ringUses.clear();
             heldNow = false;
-            // Spider: pressing a button that's already held makes the hidden
-            // spider teleport again, so its path left yours right after
-            // the prediction (v2.1.15; Dec 15 log: starting held without a
-            // re-press matched 21 of 22 spider predictions, pressing 15).
-            if (held && (rawHeld || p->m_isSpider)) {
+            sim::player->m_holdingButtons[static_cast<int>(PlayerButton::Jump)] = false;
+            // Your button is already held: copy that as it is (copyState
+            // brought the press state along). Pressing it again could fire an
+            // orb you already used, jump, or make a spider teleport again.
+            if (held && repress && !p->m_isSpider) {
+                setButton(true);
+            } else if (held) {
                 sim::player->m_holdingButtons[static_cast<int>(PlayerButton::Jump)] = true;
                 heldNow = true;
-            } else if (held) {
-                setButton(true);
             }
             if (auto* arr = sim::player->m_touchingRings) {
                 arr->removeAllObjects();
