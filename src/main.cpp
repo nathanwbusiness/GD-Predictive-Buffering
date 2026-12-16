@@ -364,7 +364,7 @@ namespace {
     // is not acted on (your timing wins).
     constexpr int kWaveMaxHold = 12;
     constexpr int kTrustedDoom = 28;
-    constexpr int kLongHold = 36;      // one-go rule: a single held input must last this many ticks
+    constexpr int kLongHold = 20;      // one-go rule: a single held input must last this many ticks
     constexpr int kLongGain = 16;      // ... and this many more than your own timing
     constexpr int kOneGoNear = 48;     // one-go rule: your input crashes within this many ticks
     constexpr int kSlackH = 24;        // wave slack search: ticks after the window
