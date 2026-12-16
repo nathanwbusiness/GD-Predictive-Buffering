@@ -1095,9 +1095,24 @@ class $modify(PIBPlayer, PlayerObject) {
         if (!sim::running && this != sim::player && dt > 0.f && m_gameLayer && this == m_gameLayer->m_player1) {
             // A click with Click Between Steps on gets a short update of its
             // own; the hidden player keeps the normal step size.
-            static float lastDt = 0.f;
-            if (dt == lastDt) sim::stepDt = dt;
-            lastDt = dt;
+            // v2.1.14: the most common of the last 32 update sizes. The old
+            // "two equal in a row" rule locked onto the half-size updates
+            // that follow a click (they come in pairs), and the hidden
+            // player then moved at half speed for the next prediction
+            // (38 of 106 inputs in the Dec 11 log).
+            static float recent[32] = {};
+            static int pos = 0, filled = 0;
+            recent[pos] = dt;
+            pos = (pos + 1) % 32;
+            filled = std::min(filled + 1, 32);
+            float best = sim::stepDt;
+            int bestN = 0;
+            for (int i = 0; i < filled; ++i) {
+                int n = 0;
+                for (int j = 0; j < filled; ++j) n += recent[j] == recent[i];
+                if (n > bestN || (n == bestN && recent[i] > best)) { bestN = n; best = recent[i]; }
+            }
+            if (filled >= 8) sim::stepDt = best;
             ++g_updatesSinceCmd;
             g_lastDt = dt;
             if (g_in.active) {
