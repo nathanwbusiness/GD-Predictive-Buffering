@@ -307,7 +307,7 @@ namespace {
     constexpr int kOneGoNear = 48;     // one-go rule: your input crashes within this many ticks
     constexpr int kSlackH = 24;        // wave slack search: ticks after the window
     constexpr size_t kSlackCap = 40;   // wave slack search: different paths kept per tick
-    constexpr long long kWaveSoftUs = 8000, kWaveHardUs = 13000; // wave look-ahead time limits
+    constexpr long long kWaveSoftUs = 20000, kWaveHardUs = 30000; // wave look-ahead time limits
     constexpr int kDpHorizon = 30;   // exact search: ticks to live after the input
     constexpr size_t kDpCap = 16;    // exact search: different paths kept per tick
 
@@ -533,6 +533,11 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         // nothing at all), then your own timing.
         auto plain = e.trace(0, e.startHeld, maxD + look::kNoEffectTicks + 1).pos;
         int yellow = -1;
+        // v2.1.25 (Nathan: held a click on a jump orb until he hit a spike).
+        // A click made while touching an orb is the orb jump; delaying it
+        // skips the orb. So it moves only to a tick that is proven: one click
+        // from there on gets you through the whole look-ahead.
+        bool onOrb = p->m_touchingRings && p->m_touchingRings->count() > 0;
         for (int d = 0; d <= maxD; ++d) {
             if (e.inputChangesNothing(d, true, tap, plain, look::kNoEffectTicks)) {
                 if (yellow < 0) yellow = d;
@@ -541,12 +546,20 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             Res r = e.savable(d, true, tap);
             if (r == Res::Yes) {
                 if (d == 0) return send(idx, true);
+                if (onOrb && e.room(d, true, tap) != kSurvived) {
+                    note(fmt::format("{} press sent now: on an orb, and a click {} tick(s) later isn't proven to get through", modeName(p), d));
+                    return send(idx, true);
+                }
                 note(fmt::format("{} press held {} tick(s): first tick you can be saved from", modeName(p), d));
                 return hold(idx, true, d, true);
             }
             if (r == Res::Unknown) {
                 if (d == 0) {
                     note(fmt::format("{} press sent now (look-ahead ran out of time, {} us)", modeName(p), sim::elapsedUs()));
+                    return send(idx, true);
+                }
+                if (onOrb) {
+                    note(fmt::format("{} press sent now: on an orb and the look-ahead ran out of time", modeName(p)));
                     return send(idx, true);
                 }
                 note(fmt::format("{} press held, re-checking every tick (look-ahead ran out of time)", modeName(p)));
@@ -604,7 +617,10 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         if (!e.ok) return send(idx, target);
 
         int room0 = e.room(0, target);
-        Res s0 = e.savable(0, target);
+        // The wave rules below don't use the heuristic follow-up search for
+        // "now" (it can eat most of the time budget before the scan starts,
+        // v2.1.25): survive-on-its-own is all they need.
+        Res s0 = wave ? (room0 == kSurvived ? Res::Yes : Res::No) : e.savable(0, target);
         if (room0 < 0 || s0 == Res::Unknown) {
             note(fmt::format("{} {} sent now (look-ahead ran out of time)", modeName(p), what));
             return send(idx, target);
@@ -633,11 +649,13 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 // held input lasts longest, if that's a long time (the end of
                 // a tight stretch often comes before the look-ahead's end:
                 // v2.1.22 found no tick on wave test 1 for that reason).
-                int found = -1, bestD = -1, bestRoom = room0;
+                int found = -1, bestD = -1, bestRoom = room0, scanned = 0;
+                bool cutShort = false;
                 for (int d = 1; d <= std::min(fullWindow, e.baseEnd); ++d) {
-                    if (sim::overBudget()) break;
+                    if (sim::overBudget()) { cutShort = true; break; }
                     int r = e.room(d, target);
-                    if (r < 0) break;
+                    if (r < 0) { cutShort = true; break; }
+                    scanned = d;
                     if (r == kSurvived) { found = d; break; }
                     if (r > bestRoom) { bestRoom = r; bestD = d; }
                 }
@@ -654,8 +672,9 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                     e.trace(0, target, e.horizon);
                     killer = deathInfo();
                 }
-                note(fmt::format("wave {}: no tick in {} ticks lasts long enough (now {}, best {} at +{}){}",
-                    what, std::min(fullWindow, e.baseEnd), room0, bestRoom, bestD, killer));
+                note(fmt::format("wave {}: no tick in {} ticks lasts long enough (now {}, best {} at +{}){}{}",
+                    what, std::min(fullWindow, e.baseEnd), room0, bestRoom, bestD,
+                    cutShort ? fmt::format(" [ran out of time after {} of them, {} us]", scanned, sim::elapsedUs()) : std::string(), killer));
             }
             // v2.1.20 (replaces the older wave rules): compare how much room
             // each timing in the window leaves you. Hold your input only to

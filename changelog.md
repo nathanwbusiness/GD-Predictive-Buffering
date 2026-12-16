@@ -1,3 +1,7 @@
+# v2.1.25
+- Wave test 1 (Nathan: the white ring was on the right tick but the click still went through at once). Cause found in his log: the wave look-ahead had an 8 ms budget and spent much of it on a "can you be saved now" search that the one-go rule doesn't need, so the scan for the right tick often stopped before reaching it, silently. Now that search is skipped for wave, the budget is 20 ms, and the log says when the scan ran out of time and how far it got.
+- Cube-like press on a jump orb (Nathan: it held his click until he hit a spike): a click made while touching an orb is no longer moved to a later tick unless one click from that tick on is proven to get through the whole look-ahead, and it is never held back just because the look-ahead ran out of time.
+
 # v2.1.24
 - Log only: when no wave tick qualifies, the note now names the object (or wall) the hidden player crashes into, and where. Nathan's v2.1.23 wave test 1 log showed nearly every death came right after a click whose hold crashes about 43-48 ticks later with no better tick; this shows what it crashes into.
 
