@@ -617,7 +617,17 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             // more gets through the whole look-ahead is the tick it goes on.
             // That's proven (it simulates holding all the way), so it may use
             // the whole window.
-            if (room0 != kSurvived && room0 <= kOneGoNear) {
+            std::vector<int> sl;
+            bool slDone = false, slOk = false;
+            auto countRoom = [&]() {
+                if (!slDone) { slOk = e.slack(target, window, kSlackH, kSlackCap, sl) && !sl.empty(); slDone = true; }
+                return slOk;
+            };
+            // Far-off crash: only look for a better tick when the stretch is
+            // tight (few different paths survive), not in open space.
+            bool closeCrash = room0 != kSurvived && room0 <= kOneGoNear;
+            bool tight = room0 != kSurvived && !closeCrash && countRoom();
+            if (closeCrash || tight) {
                 // First tick where one input and nothing else lives through
                 // the whole look-ahead; failing that, the tick where a single
                 // held input lasts longest, if that's a long time (the end of
@@ -646,12 +656,12 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             // each timing in the window leaves you. Hold your input only to
             // a tick that clearly leaves more room; in open space (too many
             // paths to count) or when unsure, your timing wins.
-            if (room0 != kSurvived && room0 > window + kSlackH) {
+            if (room0 != kSurvived && room0 > window + kSlackH && !tight) {
                 ++g_tally.slackFar;
+                note(fmt::format("wave {} sent now: your click crashes {} ticks away and the stretch is open", what, room0));
                 return send(idx, target);
             }
-            std::vector<int> sl;
-            if (!e.slack(target, window, kSlackH, kSlackCap, sl) || sl.empty()) {
+            if (!countRoom()) {
                 ++g_tally.slackUnsure;
                 note(fmt::format("wave {} sent now: can't count your room (open space or out of time)", what));
                 return send(idx, target);
