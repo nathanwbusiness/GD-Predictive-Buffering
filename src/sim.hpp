@@ -55,6 +55,7 @@ namespace prof {
     inline char const* const phaseNames[kPhases] = {"other", "base path", "trace", "changes-nothing check", "orb fire", "room", "probe", "search walk", "dp", "slack", "reach", "follow"};
     inline unsigned long long phaseSteps[kPhases] = {};
     inline int phase = PhOther;
+    inline bool inDecision = false; // phase counts only cover steps spent deciding an input
     struct PhaseGuard {
         int old;
         explicit PhaseGuard(Phase p) : old(phase) { phase = p; }
@@ -448,7 +449,7 @@ namespace look {
             ++sim::wallDeaths;
         }
         ++sim::steps;
-        ++prof::phaseSteps[prof::phase];
+        if (prof::inDecision) ++prof::phaseSteps[prof::phase];
         if ((sim::steps & 7) == 0 && sim::Clock::now() > sim::hardDeadline) {
             sim::timedOut = true;
             return St::Timeout;

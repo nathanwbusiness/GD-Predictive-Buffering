@@ -336,7 +336,7 @@ namespace {
             for (auto v : prof::phaseSteps) all += v;
             for (int i = 0; i < prof::kPhases; ++i)
                 if (prof::phaseSteps[i]) ph += fmt::format(" {} {} ({:.0f}%);", prof::phaseNames[i], prof::phaseSteps[i], all ? 100.0 * prof::phaseSteps[i] / all : 0.0);
-            log::info("PIB steps by phase ({} in all):{}", all, ph);
+            log::info("PIB steps by phase, input decisions only ({} in all):{}", all, ph);
             prof::reset();
         }
         t = Tally{};
@@ -559,7 +559,9 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         auto started = sim::Clock::now();
         sim::timedOut = false;
         sim::steps = 0;
+        prof::inDecision = true;
         decideInner(idx, p, target);
+        prof::inDecision = false;
         auto& t = g_tally;
         auto us = std::chrono::duration_cast<std::chrono::microseconds>(sim::Clock::now() - started).count();
         auto& b = g_buf[idx];
