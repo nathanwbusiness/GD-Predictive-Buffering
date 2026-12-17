@@ -432,7 +432,7 @@ namespace {
     constexpr int kLongGain = 16;      // ... and this many more than your own timing
     constexpr int kOneGoNear = 48;     // one-go rule: your input crashes within this many ticks
     constexpr int kSlackH = 24;        // wave slack search: ticks after the window
-    constexpr size_t kSlackCap = 40;   // wave slack search: different paths kept per tick
+    constexpr size_t kSlackCap = 96;   // wave slack search: different paths kept per tick
     constexpr long long kWaveSoftUs = 20000, kWaveHardUs = 30000; // wave look-ahead time limits
     constexpr int kDpHorizon = 30;   // exact search: ticks to live after the input
     constexpr size_t kDpCap = 16;
