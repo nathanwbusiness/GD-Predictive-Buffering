@@ -325,7 +325,16 @@ namespace {
             int best = 0;
             for (size_t i = 0; i < R.size(); ++i)
                 if (g_decReach.empty() || i >= g_decReach.size() || g_decReach[i] == 'Y' || i == 0) best = std::max(best, R[i]);
-            if (hold >= 0 && hold < static_cast<int>(R.size())) {
+            if (n.find("rhythm stays yours") != std::string::npos) {
+                // v2.1.56: the rhythm veto sent your click as pressed on purpose
+                // (it lasts past your usual next click). Not the mod's choice.
+                ++v.yours; r = "YOURS (rhythm veto kept your click; it lasts past your usual gap)";
+            } else if (hold >= 0 && hold < static_cast<int>(R.size()) && static_cast<int>(g_decReach.size()) > hold &&
+                       g_decReach[hold] == 'Y' && g_decReach[0] != 'Y') {
+                // v2.1.56: every way from now on dies; the hold went to the first tick with a way through
+                // (21.41.29 'wave test 1': held 9 to room 1, labelled MOD because room 8 existed at +0).
+                ++v.held; r = fmt::format("HELD (held {} ticks: dead end now, a way through from that tick; the death came after)", hold);
+            } else if (hold >= 0 && hold < static_cast<int>(R.size())) {
                 int rr = R[hold];
                 if (rr == INT_MAX && g_inputSerial - g_decSerial > 2) { ++v.yours; r = fmt::format("YOURS (held to a safe tick, but you clicked {} more times before dying)", g_inputSerial - g_decSerial); }
                 else if (rr == INT_MAX) { ++v.mod; r = "MOD? (held to a tick the simulation said survives everything)"; }
