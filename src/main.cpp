@@ -60,6 +60,10 @@ namespace {
 
     // Look-ahead time limits, so inputs never cause lag spikes.
     constexpr long long kDecideSoftUs = 8000, kDecideHardUs = 12000;   // per input
+    // v2.1.55 (2-1 vote): cube-like presses get a bigger look-ahead budget. In
+    // Slaughterhouse (log 21.55.15) 45 presses timed out and were blind-held;
+    // 20 deaths came while the click was still pending.
+    constexpr long long kCubeSoftUs = 16000, kCubeHardUs = 22000;
     constexpr long long kFrameUs = 4000;                                // per frame, for re-checks
     constexpr long long kDebugUs = 3000;                                // per frame, debug graph
     constexpr long long kGraphReachUs = 10000;                          // debug graph, wave way-on search (every ~6 frames)
@@ -727,10 +731,11 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     void decideCube(int idx, PlayerObject* p) {
         auto& b = g_buf[idx];
         int window = windowTicks();
-        sim::startClock(kDecideSoftUs, kDecideHardUs);
+        sim::startClock(kCubeSoftUs, kCubeHardUs);
         look::Engine e(this, p, b.gdHeld, window, horizonFor(p));
         if (!e.ok) return send(idx, true);
         bool tap = !b.realHeld;
+        int fire0 = -1;   // v2.1.55: does a press right now fire an orb?
         int maxD = std::min(window, e.baseEnd);
         // Green first (does something and you can be saved), then yellow (does
         // nothing at all), then your own timing.
@@ -749,6 +754,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             // A held press that runs into an orb fires it there; clicks
             // after your press only count from then on.
             int fire = tap ? -1 : e.orbFireTick(d, window);
+            if (d == 0) fire0 = fire;
             Res r = e.savable(d, true, tap, fire >= 0 ? fire : INT_MIN);
             if (fire >= 0 && d == 0 && debugGraph() && orbs.empty()) orbs = fmt::format("an orb {} ticks ahead, held into", fire);
             if (r == Res::Yes) {
@@ -788,6 +794,13 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                         }
                     }
                     note(fmt::format("{} press sent now (look-ahead ran out of time, {} us)", modeName(p), sim::elapsedUs()));
+                    return send(idx, true);
+                }
+                // v2.1.55 (3-0 vote): a click that fires an orb right now is never
+                // blind-held; delaying it even a few ticks misses the orb (the
+                // yellow orb in Slaughterhouse: 20 deaths with the click pending).
+                if (fire0 >= 0) {
+                    note(fmt::format("{} press sent now: it fires an orb and the look-ahead ran out of time at +{}, so it is not held blind", modeName(p), d));
                     return send(idx, true);
                 }
                 note(fmt::format("{} press held, re-checking every tick (look-ahead ran out of time at +{})", modeName(p), d));
