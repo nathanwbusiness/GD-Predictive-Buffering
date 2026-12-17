@@ -351,7 +351,13 @@ namespace {
     }
 
     void note(std::string why) {
-        if (!debugGraph()) return;
+        if (!debugGraph()) {
+            // v2.1.53: holds and orb decisions are always logged, so a log
+            // from a normal run (Debug Graph off) can still explain them.
+            if (why.find("held") != std::string::npos || why.find("orb") != std::string::npos)
+                plog::info("PIB: {}", why);
+            return;
+        }
         plog::info("PIB: {}", why);
         g_decNote = why; g_decTick = g_tick; g_decSerial = g_inputSerial; g_decRooms.clear(); g_decReach.clear();
         g_lastWhy = std::move(why);
