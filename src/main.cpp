@@ -553,10 +553,10 @@ namespace {
 // them) are watched, and every move is logged. This shows what moves, when and
 // where, before any rule is built on it.
 namespace {
-    struct Mover { GameObject* o; float x, y, sx, sy; int logs; };
+    struct Mover { GameObject* o; float x, y, sx, sy; int logs; bool everMoved = false; };
     std::vector<Mover> g_movers;
     GJBaseGameLayer* g_moversLayer = nullptr;
-    int g_moversCount = -1, g_moverLogs = 0;
+    int g_moversCount = -1, g_moverLogs = 0, g_swingLogs = 0;
 }
 
 class $modify(PIBGameLayer, GJBaseGameLayer) {
@@ -568,7 +568,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             g_movers.clear();
             g_moversLayer = this;
             g_moversCount = static_cast<int>(m_objects->count());
-            g_moverLogs = 0;
+            g_moverLogs = 0; g_swingLogs = 0;
             int haz = 0;
             for (auto* o : CCArrayExt<GameObject*>(m_objects)) {
                 if (!o) continue;
@@ -579,8 +579,35 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             plog::info("PIB hazards: {} in the level, {} belong to a group (a trigger may move them)", haz, g_movers.size());
             return;
         }
-        if ((g_tick & 3) != 0 || g_movers.empty() || !m_player1) return;
+        if (g_movers.empty() || !m_player1) return;
         float px = m_player1->getPositionX();
+        // v2.1.61 (log-only): every tick, the 3 closest grouped hazards that have ever
+        // moved 1.5+ units and are within 150 units of you. Lets Claude fit the swing
+        // (period, phase, amplitude) of a hazard like 1734 offline. Max 3000 lines.
+        if (g_swingLogs < 3000) {
+            struct Near { float d; GameObject* o; float x, y; };
+            Near best[3]; int nb = 0;
+            for (auto& m : g_movers) {
+                auto pos = m.o->getPosition();
+                if (std::fabs(pos.x - m.sx) + std::fabs(pos.y - m.sy) > 1.5f) m.everMoved = true;
+                if (!m.everMoved) continue;
+                float d = std::fabs(pos.x - px) + std::fabs(pos.y - m_player1->getPositionY());
+                if (d > 150.f) continue;
+                Near n{d, m.o, pos.x, pos.y};
+                int i = nb < 3 ? nb++ : 3;
+                if (i == 3) { if (d >= best[2].d) continue; i = 2; }
+                best[i] = n;
+                while (i > 0 && best[i].d < best[i - 1].d) { std::swap(best[i], best[i - 1]); --i; }
+            }
+            if (nb > 0) {
+                ++g_swingLogs;
+                std::string line;
+                for (int i = 0; i < nb; ++i)
+                    line += fmt::format(" {}:{:.1f},{:.1f},r{:.1f}", best[i].o->m_objectID, best[i].x, best[i].y, best[i].o->getRotation());
+                plog::info("PIB swing t{} px{:.0f},{:.0f}{}", g_tick, px, m_player1->getPositionY(), line);
+            }
+        }
+        if ((g_tick & 3) != 0) return;
         for (auto& m : g_movers) {
             auto pos = m.o->getPosition();
             // v2.1.60: the first log (23.37.13) filled its 600 lines with 0.5-3 unit
