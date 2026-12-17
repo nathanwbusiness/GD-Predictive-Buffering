@@ -553,7 +553,7 @@ namespace {
 // them) are watched, and every move is logged. This shows what moves, when and
 // where, before any rule is built on it.
 namespace {
-    struct Mover { GameObject* o; float x, y; };
+    struct Mover { GameObject* o; float x, y, sx, sy; int logs; };
     std::vector<Mover> g_movers;
     GJBaseGameLayer* g_moversLayer = nullptr;
     int g_moversCount = -1, g_moverLogs = 0;
@@ -574,7 +574,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 if (!o) continue;
                 if (o->m_objectType != GameObjectType::Hazard && o->m_objectType != GameObjectType::AnimatedHazard) continue;
                 ++haz;
-                if (o->m_groupCount > 0 && o->m_groups) g_movers.push_back({o, o->getPositionX(), o->getPositionY()});
+                if (o->m_groupCount > 0 && o->m_groups) g_movers.push_back({o, o->getPositionX(), o->getPositionY(), o->getPositionX(), o->getPositionY(), 0});
             }
             plog::info("PIB hazards: {} in the level, {} belong to a group (a trigger may move them)", haz, g_movers.size());
             return;
@@ -583,11 +583,15 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         float px = m_player1->getPositionX();
         for (auto& m : g_movers) {
             auto pos = m.o->getPosition();
-            if (std::fabs(pos.x - m.x) + std::fabs(pos.y - m.y) <= 0.4f) continue;
-            if (std::fabs(pos.x - px) < 700.f && g_moverLogs < 600) {
-                ++g_moverLogs;
-                plog::info("PIB moved: hazard {} (group {}) from {:.1f},{:.1f} to {:.1f},{:.1f} at tick {}; you are at x {:.0f}",
-                    m.o->m_objectID, m.o->m_groups ? static_cast<int>((*m.o->m_groups)[0]) : -1, m.x, m.y, pos.x, pos.y, g_tick, px);
+            // v2.1.60: the first log (23.37.13) filled its 600 lines with 0.5-3 unit
+            // decorative bobbing at the start of the level. Now only moves that took
+            // the hazard 6+ units from where it started, at most 8 lines per hazard.
+            if (std::fabs(pos.x - m.x) + std::fabs(pos.y - m.y) <= 1.5f) continue;
+            if (std::fabs(pos.x - m.sx) + std::fabs(pos.y - m.sy) > 6.f && m.logs < 8 &&
+                std::fabs(pos.x - px) < 700.f && g_moverLogs < 600) {
+                ++g_moverLogs; ++m.logs;
+                plog::info("PIB moved: hazard {} (group {}) from {:.1f},{:.1f} to {:.1f},{:.1f} (started at {:.1f},{:.1f}) at tick {}; you are at x {:.0f}",
+                    m.o->m_objectID, m.o->m_groups ? static_cast<int>((*m.o->m_groups)[0]) : -1, m.x, m.y, pos.x, pos.y, m.sx, m.sy, g_tick, px);
             }
             m.x = pos.x; m.y = pos.y;
         }
