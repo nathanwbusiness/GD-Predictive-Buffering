@@ -583,13 +583,13 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         float px = m_player1->getPositionX();
         // v2.1.61 (log-only): every tick, the 3 closest grouped hazards that have ever
         // moved 1.5+ units and are within 150 units of you. Lets Claude fit the swing
-        // (period, phase, amplitude) of a hazard like 1734 offline. Max 3000 lines.
-        if (g_swingLogs < 3000) {
+        // (period, phase, amplitude) of a hazard like 1734 offline. Max 6000 lines.
+        if (g_swingLogs < 6000) {
             struct Near { float d; GameObject* o; float x, y; };
             Near best[3]; int nb = 0;
             for (auto& m : g_movers) {
                 auto pos = m.o->getPosition();
-                if (std::fabs(pos.x - m.sx) + std::fabs(pos.y - m.sy) > 1.5f) m.everMoved = true;
+                if (std::fabs(pos.x - m.sx) + std::fabs(pos.y - m.sy) > 8.f) m.everMoved = true;
                 if (!m.everMoved) continue;
                 float d = std::fabs(pos.x - px) + std::fabs(pos.y - m_player1->getPositionY());
                 if (d > 150.f) continue;
