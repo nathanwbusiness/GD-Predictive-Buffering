@@ -258,8 +258,8 @@ namespace {
         auto* o = sim::killer;
         std::string how = *sim::deathHow ? sim::deathHow
             : o->m_objectType == GameObjectType::Solid ? "wall or block side" : "spike or hazard";
-        return fmt::format(" (hidden player hit object {} type {}, {}, at {:.0f},{:.0f}; it was at {:.0f},{:.0f})",
-            o->m_objectID, static_cast<int>(o->m_objectType), how, o->getPositionX(), o->getPositionY(),
+        return fmt::format(" (hidden player hit object {} type {}, {}, groups {}, at {:.0f},{:.0f}; it was at {:.0f},{:.0f})",
+            o->m_objectID, static_cast<int>(o->m_objectType), how, static_cast<int>(o->m_groupCount), o->getPositionX(), o->getPositionY(),
             sim::deathPos.x, sim::deathPos.y);
     }
     char const* modeName(PlayerObject* p) {
@@ -548,8 +548,52 @@ namespace {
 
 }
 
+// v2.1.59 (Nathan: a hazard moves out of the way after an orb click). Log-only:
+// with Verbose Log on, hazards that belong to a group (so a trigger can move
+// them) are watched, and every move is logged. This shows what moves, when and
+// where, before any rule is built on it.
+namespace {
+    struct Mover { GameObject* o; float x, y; };
+    std::vector<Mover> g_movers;
+    GJBaseGameLayer* g_moversLayer = nullptr;
+    int g_moversCount = -1, g_moverLogs = 0;
+}
+
 class $modify(PIBGameLayer, GJBaseGameLayer) {
     PlayerObject* playerFor(int idx) { return idx == 0 ? m_player1 : m_player2; }
+
+    void trackMovers() {
+        if (!verboseLog() || !m_objects || static_cast<GJBaseGameLayer*>(PlayLayer::get()) != this) return;
+        if (g_moversLayer != this || g_moversCount != static_cast<int>(m_objects->count())) {
+            g_movers.clear();
+            g_moversLayer = this;
+            g_moversCount = static_cast<int>(m_objects->count());
+            g_moverLogs = 0;
+            int haz = 0;
+            CCObject* it = nullptr;
+            CCARRAY_FOREACH(m_objects, it) {
+                auto* o = static_cast<GameObject*>(it);
+                if (!o) continue;
+                if (o->m_objectType != GameObjectType::Hazard && o->m_objectType != GameObjectType::AnimatedHazard) continue;
+                ++haz;
+                if (o->m_groupCount > 0 && o->m_groups) g_movers.push_back({o, o->getPositionX(), o->getPositionY()});
+            }
+            plog::info("PIB hazards: {} in the level, {} belong to a group (a trigger may move them)", haz, g_movers.size());
+            return;
+        }
+        if ((g_tick & 3) != 0 || g_movers.empty() || !m_player1) return;
+        float px = m_player1->getPositionX();
+        for (auto& m : g_movers) {
+            auto pos = m.o->getPosition();
+            if (std::fabs(pos.x - m.x) + std::fabs(pos.y - m.y) <= 0.4f) continue;
+            if (std::fabs(pos.x - px) < 700.f && g_moverLogs < 600) {
+                ++g_moverLogs;
+                plog::info("PIB moved: hazard {} (group {}) from {:.1f},{:.1f} to {:.1f},{:.1f} at tick {}; you are at x {:.0f}",
+                    m.o->m_objectID, m.o->m_groups ? static_cast<int>((*m.o->m_groups)[0]) : -1, m.x, m.y, pos.x, pos.y, g_tick, px);
+            }
+            m.x = pos.x; m.y = pos.y;
+        }
+    }
 
     // In dual mode without 2-player, one button moves both players. The mod
     // stays out of that case.
@@ -1263,6 +1307,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         syncLayer();
         ++g_tick;
+        trackMovers();
         if (g_doomUntil >= 0 && g_tick >= g_doomUntil) {
             if (g_doomLayer == this) ++g_tally.doomedSurvived;
             g_doomUntil = -1;
@@ -1783,8 +1828,8 @@ class $modify(PIBPlayLayer, PlayLayer) {
             std::string obj;
             if (object) {
                 auto op = object->getPosition();
-                obj = fmt::format(" [killer now at {:.1f},{:.1f}, placed at {:.1f},{:.1f}, rotation {:.0f}]", op.x, op.y,
-                    object->m_startPosition.x, object->m_startPosition.y, object->getRotation());
+                obj = fmt::format(" [killer now at {:.1f},{:.1f}, placed at {:.1f},{:.1f}, rotation {:.0f}, groups {}]", op.x, op.y,
+                    object->m_startPosition.x, object->m_startPosition.y, object->getRotation(), static_cast<int>(object->m_groupCount));
             }
             plog::urgent("PIB real death: object {} type {} at {:.0f},{:.0f} ({}) -> {}{}", object ? object->m_objectID : -1,
                 object ? static_cast<int>(object->m_objectType) : -1, pos.x, pos.y, modeName(player), verdictNow() + predNote(this), obj);
@@ -1801,6 +1846,7 @@ class $modify(PIBPlayLayer, PlayLayer) {
     }
 
     void onQuit() {
+        g_movers.clear(); g_moversLayer = nullptr; g_moversCount = -1;
         flushTally(true);
         resetAll();
         PlayLayer::onQuit();
