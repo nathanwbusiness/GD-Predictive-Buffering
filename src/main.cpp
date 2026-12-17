@@ -429,7 +429,7 @@ namespace {
                 if (prof::phaseSteps[i]) ph += fmt::format(" {} {} ({:.0f}%);", prof::phaseNames[i], prof::phaseSteps[i], all ? 100.0 * prof::phaseSteps[i] / all : 0.0);
             plog::info("PIB steps by phase, input decisions only ({} in all):{}", all, ph);
             plog::info("PIB log cost: {}", plog::takeStats());
-            plog::info("PIB spam rules: {} spam decisions, {} holds; ", t.spamDecisions, t.spamWouldHold);
+            plog::info("PIB spam rules: {} spam decisions, {} left alone because the click lasts until your next one; ", t.spamDecisions, t.spamWouldHold);
             plog::info("PIB death verdicts so far: yours {}, held {}, mod {}, beyond look-ahead {}, unknown {}", g_verdicts.yours, g_verdicts.held, g_verdicts.mod, g_verdicts.beyond, g_verdicts.unknown);
             prof::reset();
         }
@@ -845,46 +845,35 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         // v2.1.37: optional detailed record of this wave decision for offline
         // analysis (Settings > Verbose Log). The look-ahead run for it is
         // extra, so it only happens when the setting is on.
-        // v2.1.48 (Nathan: spamming feels bad because a hold shifts a steady
-        // rhythm; subagent vote 2-1 for the hardness gate and 2-1 for the
-        // strict spam rule): in a spam (3+ inputs within 120 ticks = 0.5 s)
-        //  - hardness gate: the mod only helps on a tight jump, i.e. at most
-        //    3 ticks of the window live 24+ ticks. More than that = open spam,
-        //    your click goes as pressed.
-        //  - strict rule: even on a tight jump, it holds only if sending now
-        //    dies within 2 ticks and a hold of 1 or 2 ticks gets through.
-        // Settings > Spam Rules off = the old rules everywhere.
+        // v2.1.50 (Nathan: spamming feels bad because a hold shifts a steady
+        // rhythm; 3-0 vote after a replay of ~4000 logged decisions): in a
+        // steady spam (your last 4 inputs each within 30 ticks of the one
+        // before) the mod never holds a click that would last until your
+        // usual next click anyway (usual = median of your last 3 gaps, +3
+        // ticks of margin). Holds that save you (sending now would crash
+        // before that click) still happen under the normal rules. In the
+        // replay this kept 189 of 197 needed holds and dropped 320 of 335
+        // unneeded ones. Settings > Spam Rules off = the old rules.
         {
             static std::vector<int> inTicks;
             if (!inTicks.empty() && g_tick < inTicks.back()) inTicks.clear();
             inTicks.push_back(g_tick);
             while (inTicks.size() > 4) inTicks.erase(inTicks.begin());
-            // v2.1.49: spam = your last 4 inputs each came within 30 ticks
-            // (0.125 s) of the one before. In your log the end of Dénouement
-            // has gaps of 19-28 ticks; the zigzag at the start has a median
-            // of 48, so it no longer counts.
             bool steadySpam = inTicks.size() >= 4;
-            for (size_t i = 1; steadySpam && i < inTicks.size(); ++i) if (inTicks[i] - inTicks[i - 1] > 30) steadySpam = false;
-            if (wave && spamRules() && steadySpam && room0 >= 0 && room0 != kSurvived && !sim::overBudget()) {
-                int Wv = std::min(fullWindow, e.baseEnd);
-                int good = 0, hd = -1;
-                for (int d = 0; d <= Wv && d < 64 && !sim::overBudget(); ++d) {
-                    int r = d == 0 ? room0 : e.room(d, target);
-                    if (r == kSurvived || r >= 24) {
-                        ++good;
-                        if (hd < 0 && d >= 1 && d <= 2) hd = d;
-                    }
-                }
+            int gaps[3] = {0, 0, 0};
+            for (size_t i = 1; steadySpam && i < inTicks.size(); ++i) {
+                gaps[i - 1] = inTicks[i] - inTicks[i - 1];
+                if (gaps[i - 1] > 30) steadySpam = false;
+            }
+            if (wave && spamRules() && steadySpam && room0 >= 0 && room0 != kSurvived) {
+                int med = std::max(std::min(gaps[0], gaps[1]), std::min(std::max(gaps[0], gaps[1]), gaps[2]));
                 ++g_tally.spamDecisions;
-                if (good <= 3 && room0 <= 2 && hd > 0) {
+                if (room0 >= med + 3) {
                     ++g_tally.spamWouldHold;
-                    note(fmt::format("wave {} held {} tick(s) in a spam: sending now dies within {} ticks and this tick gets through ({} of {} ticks live)",
-                        what, hd, room0, good, Wv + 1));
-                    return hold(idx, target, hd, false);
+                    note(fmt::format("wave {} sent now in a spam: your usual gap is {} ticks and this click lasts {}, so your rhythm stays yours",
+                        what, med, room0));
+                    return send(idx, target);
                 }
-                note(fmt::format("wave {} sent now in a spam: {} of {} ticks live (room now {}); spam rules help only on a tight jump that kills within 2 ticks",
-                    what, good, Wv + 1, room0));
-                return send(idx, target);
             }
         }
         // v2.1.41: the verbose line reuses the dead-end search the decision

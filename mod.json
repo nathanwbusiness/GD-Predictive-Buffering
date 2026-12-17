@@ -5,7 +5,7 @@
 	},
 	"id": "nathan.predictive-input-buffer",
 	"name": "Predictive Input Buffering",
-	"version": "v2.1.49",
+	"version": "v2.1.50",
 	"developer": "Nathan",
 	"description": "You stay in control: the mod only steps in when an input would get you killed or was clearly early.",
 	"tags": [
@@ -50,7 +50,7 @@
 		"spam-rules": {
 			"type": "bool",
 			"name": "Spam Rules",
-			"description": "While you spam (4 clicks in a row, each within 0.125 s of the last) in wave, the mod only holds a click on a tight jump where clicking now would crash within 2 ticks and a 1 to 2 tick hold gets through. Everywhere else in the spam your click goes through as you pressed it, so your rhythm stays yours. Turn off for the old rules everywhere.",
+			"description": "While you spam in wave (4 clicks in a row, each within 0.125 s of the last), the mod leaves your click alone if it would last until your usual next click anyway, so a hold never shifts your rhythm. It still holds a click that would crash before that. Turn off for the old rules everywhere.",
 			"default": true
 		},
 		"verbose-log": {
