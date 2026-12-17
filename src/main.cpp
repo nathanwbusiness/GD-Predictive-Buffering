@@ -570,9 +570,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             g_moversCount = static_cast<int>(m_objects->count());
             g_moverLogs = 0;
             int haz = 0;
-            CCObject* it = nullptr;
-            CCARRAY_FOREACH(m_objects, it) {
-                auto* o = static_cast<GameObject*>(it);
+            for (auto* o : CCArrayExt<GameObject*>(m_objects)) {
                 if (!o) continue;
                 if (o->m_objectType != GameObjectType::Hazard && o->m_objectType != GameObjectType::AnimatedHazard) continue;
                 ++haz;
