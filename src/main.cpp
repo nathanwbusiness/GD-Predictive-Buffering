@@ -1711,8 +1711,16 @@ class $modify(PIBPlayLayer, PlayLayer) {
         PlayLayer::destroyPlayer(player, object);
         if (debugGraph() && !sim::running && player == m_player1 && !wasDead && player->m_isDead && g_realDeathLogs++ < 300) {
             auto pos = player->getPosition();
-            plog::urgent("PIB real death: object {} type {} at {:.0f},{:.0f} ({}) -> {}", object ? object->m_objectID : -1,
-                object ? static_cast<int>(object->m_objectType) : -1, pos.x, pos.y, modeName(player), verdictNow() + predNote(this));
+            // v2.1.47: where the killer is now against where the level put it
+            // (a moved or rotated hazard is one the look-ahead can't foresee).
+            std::string obj;
+            if (object) {
+                auto op = object->getPosition();
+                obj = fmt::format(" [killer now at {:.1f},{:.1f}, placed at {:.1f},{:.1f}, rotation {:.0f}]", op.x, op.y,
+                    object->m_startPosition.x, object->m_startPosition.y, object->getRotation());
+            }
+            plog::urgent("PIB real death: object {} type {} at {:.0f},{:.0f} ({}) -> {}{}", object ? object->m_objectID : -1,
+                object ? static_cast<int>(object->m_objectType) : -1, pos.x, pos.y, modeName(player), verdictNow() + predNote(this), obj);
         }
     }
 
