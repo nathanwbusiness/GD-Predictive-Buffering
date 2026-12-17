@@ -281,9 +281,52 @@ namespace {
         return r;
     }
 
+    // v2.1.42 (Nathan: "classify my deaths as my fault or the mod's"): the
+    // last wave decision is kept so a real death can be sorted at once.
+    std::string g_decNote;
+    std::vector<int> g_decRooms;
+    std::string g_decReach;
+    struct Verdicts { int yours = 0, held = 0, mod = 0, unknown = 0; } g_verdicts;
+
+    // YOURS: the mod sent your click as it was and nothing in the window did
+    // better, or no decision came before the death. HELD: the mod delayed
+    // the click to the best tick it found; the death came after. MOD: the
+    // mod held to a tick that wasn't the best one, or sent now when a tick
+    // that survives everything (or lasts 16+ ticks longer) existed.
+    std::string verdictNow() {
+        auto& v = g_verdicts;
+        std::string r;
+        auto const& n = g_decNote;
+        if (n.empty()) { ++v.yours; r = "YOURS (no mod decision before this death)"; }
+        else {
+            auto& R = g_decRooms;
+            auto h = n.find(" held ");
+            int hold = h != std::string::npos && h + 6 < n.size() && n[h + 6] >= '0' && n[h + 6] <= '9' ? std::atoi(n.c_str() + h + 6) : -1;
+            int best = 0;
+            for (int x : R) best = std::max(best, x);
+            if (hold >= 0 && hold < static_cast<int>(R.size())) {
+                int rr = R[hold];
+                if (rr == INT_MAX) { ++v.mod; r = "MOD? (held to a tick the simulation said survives everything)"; }
+                else if (best != INT_MAX && best > rr + 2) { ++v.mod; r = fmt::format("MOD (held to room {}, a tick with room {} existed)", rr, best); }
+                else { ++v.held; r = fmt::format("HELD (held {} ticks to the best tick, room {}; the death came after)", hold, rr); }
+            } else if (hold >= 0) { ++v.held; r = fmt::format("HELD ({} ticks)", hold); }
+            else if (!R.empty()) {
+                int r0 = R[0];
+                if (best == INT_MAX && r0 != INT_MAX) { ++v.mod; r = fmt::format("MOD (sent now, room {}, but a tick surviving everything existed)", r0); }
+                else if (best >= 20 && best >= r0 + 16 && r0 != INT_MAX) { ++v.mod; r = fmt::format("MOD? (sent now, room {}, a tick with room {} existed)", r0, best); }
+                else { ++v.yours; r = fmt::format("YOURS (nothing in the window beat room {}; best {})", r0, best == INT_MAX ? 999 : best); }
+            } else if (n.find("best") != std::string::npos && n.find("at +0)") != std::string::npos) {
+                ++v.yours; r = "YOURS (best tick was now)";
+            } else { ++v.unknown; r = "UNKNOWN (no room data; turn Verbose Log on)"; }
+        }
+        g_decNote.clear(); g_decRooms.clear(); g_decReach.clear();
+        return r;
+    }
+
     void note(std::string why) {
         if (!debugGraph()) return;
         plog::info("PIB: {}", why);
+        g_decNote = why; g_decRooms.clear(); g_decReach.clear();
         g_lastWhy = std::move(why);
     }
 
@@ -358,6 +401,7 @@ namespace {
                 if (prof::phaseSteps[i]) ph += fmt::format(" {} {} ({:.0f}%);", prof::phaseNames[i], prof::phaseSteps[i], all ? 100.0 * prof::phaseSteps[i] / all : 0.0);
             plog::info("PIB steps by phase, input decisions only ({} in all):{}", all, ph);
             plog::info("PIB log cost: {}", plog::takeStats());
+            plog::info("PIB death verdicts so far: yours {}, held {}, mod {}, unknown {}", g_verdicts.yours, g_verdicts.held, g_verdicts.mod, g_verdicts.unknown);
             prof::reset();
         }
         t = Tally{};
@@ -778,11 +822,13 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         struct VLog {
             std::string head;
             std::vector<Res> rc;
+            std::vector<int> roomsI;
             bool on = false;
             ~VLog() {
                 if (!on) return;
                 std::string reachs;
                 for (auto r : rc) reachs += r == Res::Yes ? 'Y' : r == Res::No ? 'N' : '?';
+                g_decRooms = roomsI; g_decReach = reachs;
                 plog::info("{}| reach[d]= {}", head, reachs.empty() ? "-" : reachs);
             }
         } vlog;
@@ -792,6 +838,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             std::string rooms;
             for (int d = 0; d <= Wv && d < 64; ++d) {
                 int r = e.room(d, target);
+                vlog.roomsI.push_back(r < 0 ? 0 : r);
                 rooms += r < 0 ? "?" : r == kSurvived ? "S" : fmt::format("{}", r);
                 rooms += ' ';
                 if (sim::overBudget()) break;
@@ -1612,8 +1659,8 @@ class $modify(PIBPlayLayer, PlayLayer) {
         PlayLayer::destroyPlayer(player, object);
         if (debugGraph() && !sim::running && player == m_player1 && !wasDead && player->m_isDead && g_realDeathLogs++ < 300) {
             auto pos = player->getPosition();
-            plog::urgent("PIB real death: object {} type {} at {:.0f},{:.0f} ({})", object ? object->m_objectID : -1,
-                object ? static_cast<int>(object->m_objectType) : -1, pos.x, pos.y, modeName(player));
+            plog::urgent("PIB real death: object {} type {} at {:.0f},{:.0f} ({}) -> {}", object ? object->m_objectID : -1,
+                object ? static_cast<int>(object->m_objectType) : -1, pos.x, pos.y, modeName(player), verdictNow());
         }
     }
 
