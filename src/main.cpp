@@ -344,6 +344,7 @@ namespace {
         int doomed = 0, doomedSurvived = 0, doomedDied = 0, doomedFar = 0;
         int oneGoHeld = 0, dashHeld = 0;
         int reachHeld = 0, reachDoomed = 0, reachUnsure = 0;
+        int spamDecisions = 0, spamWouldHold = 0;
         int slackHeld = 0, slackSent = 0, slackUnsure = 0, slackFar = 0;
         int dpOverrides = 0, dpUnsure = 0, dpExactNo = 0; // wave: exact search vs the quick one
         std::map<std::string, int> byMode;
@@ -401,6 +402,7 @@ namespace {
                 if (prof::phaseSteps[i]) ph += fmt::format(" {} {} ({:.0f}%);", prof::phaseNames[i], prof::phaseSteps[i], all ? 100.0 * prof::phaseSteps[i] / all : 0.0);
             plog::info("PIB steps by phase, input decisions only ({} in all):{}", all, ph);
             plog::info("PIB log cost: {}", plog::takeStats());
+            plog::info("PIB spam (log only): {} close calls, {} would have held; ", t.spamDecisions, t.spamWouldHold);
             plog::info("PIB death verdicts so far: yours {}, held {}, mod {}, unknown {}", g_verdicts.yours, g_verdicts.held, g_verdicts.mod, g_verdicts.unknown);
             prof::reset();
         }
@@ -816,6 +818,30 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         // v2.1.37: optional detailed record of this wave decision for offline
         // analysis (Settings > Verbose Log). The look-ahead run for it is
         // extra, so it only happens when the setting is on.
+        // v2.1.44 (log only, no behaviour change): is this click part of a
+        // spam (3+ inputs within 120 ticks = 0.5 s)? If so and the click as
+        // pressed dies within 8 ticks, would a hold of 1-3 ticks have lived
+        // longer? Nathan's spam-feel idea was voted down 2-1 as a change;
+        // the voters asked for this log first.
+        {
+            static std::vector<int> inTicks;
+            if (!inTicks.empty() && g_tick < inTicks.back()) inTicks.clear();
+            inTicks.push_back(g_tick);
+            while (inTicks.size() > 1 && g_tick - inTicks.front() > 120) inTicks.erase(inTicks.begin());
+            if (wave && inTicks.size() >= 3 && room0 >= 0 && room0 != kSurvived && room0 <= 8 && !sim::overBudget()) {
+                int bestD = 0, bestR = room0;
+                for (int d = 1; d <= 3 && d <= e.baseEnd; ++d) {
+                    int r = e.room(d, target);
+                    if (r == kSurvived || r > bestR) { bestR = r; bestD = d; if (r == kSurvived) break; }
+                }
+                ++g_tally.spamDecisions;
+                if (bestD > 0 && bestR > room0 + 2) {
+                    ++g_tally.spamWouldHold;
+                    plog::info("PIB spam: {} would have held {} tick(s) (room {} -> {}); not done, log only",
+                        target ? "press" : "release", bestD, room0, bestR == kSurvived ? 999 : bestR);
+                }
+            }
+        }
         // v2.1.41: the verbose line reuses the dead-end search the decision
         // runs anyway (v2.1.40's log showed the separate search cost 10 ms a
         // line); it is written when this function returns.
