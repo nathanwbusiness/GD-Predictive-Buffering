@@ -359,6 +359,11 @@ namespace {
                 ++v.yours; r = "YOURS (the mod found no tick in the window that survives)";
             } else if (n.find("best") != std::string::npos && n.find("at +0)") != std::string::npos) {
                 ++v.yours; r = "YOURS (best tick was now)";
+            } else if (n.find("you can be saved now, after holding") != std::string::npos) {
+                ++v.held; r = "HELD (a blind hold ended on a tick the look-ahead accepted; the death came after)";
+            } else if (n.find("sent now") != std::string::npos || n.find("window ended") != std::string::npos) {
+                // v2.1.57: cube/ship/ball notes carry no room data; "sent now" = your click as pressed.
+                ++v.yours; r = "YOURS (the mod sent your click as pressed)";
             } else { ++v.unknown; r = "UNKNOWN (no room data; turn Verbose Log on)"; }
         }
         g_decNote.clear(); g_decRooms.clear(); g_decReach.clear();
