@@ -321,8 +321,8 @@ namespace {
                 // ticks). A death inside that stretch = the simulation was
                 // wrong; a death after it = the look-ahead was too short.
                 int dt = g_tick - g_decTick;
-                if (dt > sim::kHorizon) { ++v.beyond; r = fmt::format("BEYOND-LOOK-AHEAD (the click was judged safe for {} ticks, you died {} ticks after it)", sim::kHorizon, dt); }
-                else { ++v.mod; r = fmt::format("MOD? (judged safe for {} ticks, died {} ticks after it)", sim::kHorizon, dt); }
+                if (dt > look::kHorizon) { ++v.beyond; r = fmt::format("BEYOND-LOOK-AHEAD (the click was judged safe for {} ticks, you died {} ticks after it)", look::kHorizon, dt); }
+                else { ++v.mod; r = fmt::format("MOD? (judged safe for {} ticks, died {} ticks after it)", look::kHorizon, dt); }
             } else if (n.find("no tick") != std::string::npos || n.find("window ended") != std::string::npos) {
                 ++v.yours; r = "YOURS (the mod found no tick in the window that survives)";
             } else if (n.find("best") != std::string::npos && n.find("at +0)") != std::string::npos) {
