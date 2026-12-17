@@ -36,6 +36,7 @@
 // ---------------------------------------------------------------------------
 
 #include "sim.hpp"
+#include "plog.hpp"
 
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
@@ -266,9 +267,23 @@ namespace {
         return "cube";
     }
 
+    // Same text on both sides of an equal sign, repeats written as "x7": a
+    // log line that said the same thing 7 times now says it once.
+    std::string rle(std::vector<std::string> const& v) {
+        std::string r;
+        for (size_t i = 0; i < v.size();) {
+            size_t j = i;
+            while (j < v.size() && v[j] == v[i]) ++j;
+            r += ' ' + v[i];
+            if (j - i > 1) r += fmt::format("x{}", j - i);
+            i = j;
+        }
+        return r;
+    }
+
     void note(std::string why) {
         if (!debugGraph()) return;
-        log::info("PIB: {}", why);
+        plog::info("PIB: {}", why);
         g_lastWhy = std::move(why);
     }
 
@@ -302,7 +317,7 @@ namespace {
         if (!force && g_tick - t.lastLogTick < 2400) return;
         std::string modes;
         for (auto const& [m, n] : t.byMode) modes += fmt::format(" {}={}", m, n);
-        log::info("PIB summary: {} inputs decided (sent as you pressed {}, held {} by {:.1f} ticks on average, "
+        plog::info("PIB summary: {} inputs decided (sent as you pressed {}, held {} by {:.1f} ticks on average, "
             "look-ahead ran out of time on {}); decision time avg {} us, max {} us; held re-checks skipped for "
             "lack of time {}, unanswered {}; rescue releases {}; look-ahead steps avg {} max {}; "
             "judged 'no way out' {} (of which far away and ignored {}), then you survived {}, died {}; "
@@ -327,17 +342,18 @@ namespace {
             for (int i = 0; i < prof::kCats; ++i) {
                 double us = prof::cyc[i] * perCyc / 1000.0;
                 if (i < 5) sumUs += us;
-                pr += fmt::format(" {} {:.0f} us in {} calls ({:.0f} ns each);", prof::names[i], us, prof::cnt[i],
+                pr += fmt::format(" {}={:.0f}us/{}={:.0f}ns;", prof::names[i], us, prof::cnt[i],
                     prof::cnt[i] ? prof::cyc[i] * perCyc / prof::cnt[i] : 0.0);
             }
-            log::info("PIB profile (all look-ahead incl. debug graph and re-checks; input decisions alone took {} us):{} total counted {:.0f} us",
+            plog::info("PIB profile (all look-ahead incl. debug graph and re-checks; input decisions alone took {} us):{} total counted {:.0f} us",
                 t.totalUs, pr, sumUs);
             std::string ph;
             unsigned long long all = 0;
             for (auto v : prof::phaseSteps) all += v;
             for (int i = 0; i < prof::kPhases; ++i)
                 if (prof::phaseSteps[i]) ph += fmt::format(" {} {} ({:.0f}%);", prof::phaseNames[i], prof::phaseSteps[i], all ? 100.0 * prof::phaseSteps[i] / all : 0.0);
-            log::info("PIB steps by phase, input decisions only ({} in all):{}", all, ph);
+            plog::info("PIB steps by phase, input decisions only ({} in all):{}", all, ph);
+            plog::info("PIB log cost: {}", plog::takeStats());
             prof::reset();
         }
         t = Tally{};
@@ -753,6 +769,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         // analysis (Settings > Verbose Log). The look-ahead run for it is
         // extra, so it only happens when the setting is on.
         if (wave && verboseLog() && !sim::overBudget()) {
+            auto vT0 = std::chrono::steady_clock::now();
             int Wv = std::min(fullWindow, e.baseEnd);
             std::string rooms, reachs;
             for (int d = 0; d <= Wv && d < 64; ++d) {
@@ -765,9 +782,10 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             sim::startClock(kWaveSoftUs, kWaveHardUs);
             if (e.reach(target, Wv, kReachH, kReachCap, false, rcv))
                 for (auto r : rcv) reachs += r == Res::Yes ? 'Y' : r == Res::No ? 'N' : '?';
-            log::info("PIB V: tick {} {} at {:.1f},{:.1f} yvel {:.2f} speed {:.2f} size {:.2f} held {} window {} baseEnd {} room[d]= {}| reach[d]= {}",
+            plog::info("PIB V: tick {} {} at {:.1f},{:.1f} yvel {:.2f} speed {:.2f} size {:.2f} held {} window {} baseEnd {} room[d]= {}| reach[d]= {}",
                 g_tick, target ? "press" : "release", p->getPositionX(), p->getPositionY(), p->m_yVelocity, p->m_playerSpeed,
                 p->m_vehicleSize, b.gdHeld, fullWindow, e.baseEnd, rooms, reachs.empty() ? "-" : reachs);
+            plog::addExtra(static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - vT0).count()));
             sim::startClock(kWaveSoftUs, kWaveHardUs);
         }
         // The wave rules below don't use the heuristic follow-up search for
@@ -1073,7 +1091,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         g_inOurCmd = true;
         if (debugGraph() && g_settingsLogged != this) {
             g_settingsLogged = this;
-            log::info("PIB setting: Click Between Steps {}, click on steps {}",
+            plog::info("PIB setting: Click Between Steps {}, click on steps {}",
                 m_clickBetweenSteps ? "on" : "off", m_clickOnSteps ? "on" : "off");
         }
         if (g_in.active) {
@@ -1122,22 +1140,24 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         auto& in = g_in;
         in.active = false;
         ++g_inLogged;
-        std::string real, hid, upd;
+        std::vector<std::string> real, hid, upd;
         for (size_t i = 1; i < in.real.size(); ++i)
-            real += fmt::format(" ({:.2f},{:.2f})", in.real[i].x - in.real[i - 1].x, in.real[i].y - in.real[i - 1].y);
+            real.push_back(fmt::format("({:.2f},{:.2f})", in.real[i].x - in.real[i - 1].x, in.real[i].y - in.real[i - 1].y));
         for (size_t i = 1; i < in.hid.size() && i < in.real.size(); ++i)
-            hid += fmt::format(" ({:.2f},{:.2f})", in.hid[i].x - in.hid[i - 1].x, in.hid[i].y - in.hid[i - 1].y);
-        for (auto const& u : in.upd) upd += " [" + u + "]";
+            hid.push_back(fmt::format("({:.2f},{:.2f})", in.hid[i].x - in.hid[i - 1].x, in.hid[i].y - in.hid[i - 1].y));
+        for (auto const& u : in.upd) upd.push_back(u);
+        bool same = real == hid;
         std::string start = in.hid.empty() ? "none" :
             fmt::format("{:.2f},{:.2f} vs yours {:.2f},{:.2f}", in.hid[0].x, in.hid[0].y, in.real[0].x, in.real[0].y);
         std::string applied = in.appliedTick < 0 ? "not seen" : fmt::format(
             "{} tick(s) after sending, at step {}, {}, between steps {}, at {:.2f},{:.2f}",
             in.appliedTick - in.sentTick, in.appliedStep, in.appliedInTick ? "inside the tick" : "outside a tick",
             in.appliedBetween, in.appliedPos.x, in.appliedPos.y);
-        log::info("PIB input: {} sent {} at tick {} step {}; queued {} (step {}, time {:.5f}, layer time {:.5f}, between steps {}); "
-            "applied {}; your moves per tick:{}; hidden moves:{}; hidden start {}; player updates per tick:{}",
+        plog::info("PIB input: {} sent {} at tick {} step {}; queued {} (step {}, time {:.5f}, layer time {:.5f}, between steps {}); "
+            "applied {}; moves per tick (yours{}):{}{}; hidden start {}; player updates per tick:{}",
             in.press ? "press" : "release", in.fromTick ? "during a tick" : "between frames", in.sentTick, in.sentStep,
-            in.queued ? "yes" : "no", in.qStep, in.qTs, in.layerTs, in.between, applied, real, hid, start, upd);
+            in.queued ? "yes" : "no", in.qStep, in.qTs, in.layerTs, in.between, applied, same ? " = hidden" : "", rle(real),
+            same ? std::string() : "; hidden moves:" + rle(hid), start, rle(upd));
     }
 
     // ---- debug log self-check ------------------------------------------------------
@@ -1157,7 +1177,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 else any = true;
             }
             if (!pr.reported && pr.firstOff[0] >= 0 && pr.firstOff[0] < 1000) {
-                log::warn("PIB check: the hidden player's path left yours {} ticks after your last input "
+                plog::warn("PIB check: the hidden player's path left yours {} ticks after your last input "
                     "(you at {:.2f},{:.2f}, it at {:.2f},{:.2f})", pr.firstOff[0], real.x, real.y,
                     pr.pos[0][pr.firstOff[0]].x, pr.pos[0][pr.firstOff[0]].y);
                 pr.reported = true;
@@ -1165,7 +1185,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             if (pr.death != INT_MAX && rel == pr.death + 1 && (pr.firstOff[0] < 0 || pr.firstOff[0] == 1000)
                 && !p->m_isDead) {
                 ++st.falseDeaths;
-                log::warn("PIB check: the hidden player crashed {} ticks after your last input{}, but you're still alive",
+                plog::warn("PIB check: the hidden player crashed {} ticks after your last input{}, but you're still alive",
                     pr.death, pr.killer);
             }
             if (rel >= kTrack || !any) {
@@ -1217,7 +1237,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         st.lastLog = g_tick;
         std::string steps;
         for (auto const& [k, n] : st.steps) steps += fmt::format(" [{}: {}]", k, n);
-        log::info("PIB stats: {} predictions; matched 10 ticks: as-is {}, without reloading {}, old re-press {}; "
+        plog::info("PIB stats: {} predictions; matched 10 ticks: as-is {}, without reloading {}, old re-press {}; "
             "off on the first tick: {}, {}, {}; node position differs from physics position {}/{}; "
             "player updates per tick:{}; hidden player wall/block deaths: {}; hidden crashes you lived through: {}",
             st.predictions, st.matched[0], st.matched[1], st.matched[2],
@@ -1576,7 +1596,7 @@ class $modify(PIBPlayLayer, PlayLayer) {
         PlayLayer::destroyPlayer(player, object);
         if (debugGraph() && !sim::running && player == m_player1 && !wasDead && player->m_isDead && g_realDeathLogs++ < 300) {
             auto pos = player->getPosition();
-            log::info("PIB real death: object {} type {} at {:.0f},{:.0f} ({})", object ? object->m_objectID : -1,
+            plog::urgent("PIB real death: object {} type {} at {:.0f},{:.0f} ({})", object ? object->m_objectID : -1,
                 object ? static_cast<int>(object->m_objectType) : -1, pos.x, pos.y, modeName(player));
         }
     }
