@@ -330,7 +330,11 @@ namespace {
             t.reachHeld, t.reachDoomed, t.reachUnsure, t.oneGoHeld, t.dashHeld, t.slackHeld, t.slackSent, t.slackUnsure, t.slackFar, modes);
         // v2.1.30: where the look-ahead's time went (cycle counters, scaled
         // to real time against the wall clock over the same stretch).
-        {
+        // v2.1.41: the speed lines were 30% of the bytes (one set per death);
+        // counters keep adding up and print at most once per 30 s of play.
+        static int lastProfTick = -100000;
+        if (g_tick - lastProfTick >= 7200 || g_tick < lastProfTick) {
+            lastProfTick = g_tick;
             static auto wall0 = sim::Clock::now();
             static unsigned long long cyc0 = prof::rd();
             static bool first = true;
@@ -768,23 +772,34 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         // v2.1.37: optional detailed record of this wave decision for offline
         // analysis (Settings > Verbose Log). The look-ahead run for it is
         // extra, so it only happens when the setting is on.
+        // v2.1.41: the verbose line reuses the dead-end search the decision
+        // runs anyway (v2.1.40's log showed the separate search cost 10 ms a
+        // line); it is written when this function returns.
+        struct VLog {
+            std::string head;
+            std::vector<Res> rc;
+            bool on = false;
+            ~VLog() {
+                if (!on) return;
+                std::string reachs;
+                for (auto r : rc) reachs += r == Res::Yes ? 'Y' : r == Res::No ? 'N' : '?';
+                plog::info("{}| reach[d]= {}", head, reachs.empty() ? "-" : reachs);
+            }
+        } vlog;
         if (wave && verboseLog() && !sim::overBudget()) {
             auto vT0 = std::chrono::steady_clock::now();
             int Wv = std::min(fullWindow, e.baseEnd);
-            std::string rooms, reachs;
+            std::string rooms;
             for (int d = 0; d <= Wv && d < 64; ++d) {
                 int r = e.room(d, target);
                 rooms += r < 0 ? "?" : r == kSurvived ? "S" : fmt::format("{}", r);
                 rooms += ' ';
                 if (sim::overBudget()) break;
             }
-            std::vector<Res> rcv;
-            sim::startClock(kWaveSoftUs, kWaveHardUs);
-            if (e.reach(target, Wv, kReachH, kReachCap, false, rcv))
-                for (auto r : rcv) reachs += r == Res::Yes ? 'Y' : r == Res::No ? 'N' : '?';
-            plog::info("PIB V: tick {} {} at {:.1f},{:.1f} yvel {:.2f} speed {:.2f} size {:.2f} held {} window {} baseEnd {} room[d]= {}| reach[d]= {}",
+            vlog.head = fmt::format("PIB V: tick {} {} at {:.1f},{:.1f} yvel {:.2f} speed {:.2f} size {:.2f} held {} window {} baseEnd {} room[d]= {}",
                 g_tick, target ? "press" : "release", p->getPositionX(), p->getPositionY(), p->m_yVelocity, p->m_playerSpeed,
-                p->m_vehicleSize, b.gdHeld, fullWindow, e.baseEnd, rooms, reachs.empty() ? "-" : reachs);
+                p->m_vehicleSize, b.gdHeld, fullWindow, e.baseEnd, rooms);
+            vlog.on = true;
             plog::addExtra(static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - vT0).count()));
             sim::startClock(kWaveSoftUs, kWaveHardUs);
         }
@@ -810,6 +825,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 int deadAt = -1;
                 int W = std::min(fullWindow, e.baseEnd);
                 if (room0 != kSurvived && e.reach(target, W, kReachH, kReachCap, true, rc, &deadAt) && !rc.empty()) {
+                    if (vlog.on) vlog.rc = rc;
                     if (rc[0] == Res::No) {
                         int at = -1;
                         for (int d = 1; d < static_cast<int>(rc.size()); ++d) if (rc[d] == Res::Yes) { at = d; break; }
