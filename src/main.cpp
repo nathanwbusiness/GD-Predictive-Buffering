@@ -90,6 +90,7 @@ namespace {
         int wait = 0;            // fixed tick: ticks until it's sent
         bool recheck = false;    // cube rule: re-checked every tick instead
         int left = 0;            // recheck: ticks left in the window
+        int leftStart = 0;       // recheck: window at the start (v2.1.54: for logging how long it was held)
         bool cubeRule = false;   // the pending input uses the cube rule
         bool rescued = false;    // the mod let go for you while you still hold
         int holdOkUntil = 0;     // rescue check: holding is known safe until this tick
@@ -322,7 +323,8 @@ namespace {
                 if (g_decReach.empty() || i >= g_decReach.size() || g_decReach[i] == 'Y' || i == 0) best = std::max(best, R[i]);
             if (hold >= 0 && hold < static_cast<int>(R.size())) {
                 int rr = R[hold];
-                if (rr == INT_MAX) { ++v.mod; r = "MOD? (held to a tick the simulation said survives everything)"; }
+                if (rr == INT_MAX && g_inputSerial - g_decSerial > 2) { ++v.yours; r = fmt::format("YOURS (held to a safe tick, but you clicked {} more times before dying)", g_inputSerial - g_decSerial); }
+                else if (rr == INT_MAX) { ++v.mod; r = "MOD? (held to a tick the simulation said survives everything)"; }
                 else if (best != INT_MAX && best > rr + 2) { ++v.mod; r = fmt::format("MOD (held to room {}, a tick with room {} existed)", rr, best); }
                 else { ++v.held; r = fmt::format("HELD (held {} ticks to the best tick, room {}; the death came after)", hold, rr); }
             } else if (hold >= 0) { ++v.held; r = fmt::format("HELD ({} ticks)", hold); }
@@ -337,8 +339,8 @@ namespace {
                 // wrong; a death after it = the look-ahead was too short.
                 int dt = g_tick - g_decTick;
                 int later = g_inputSerial - g_decSerial; // button changes since (the decided click itself counts 1-2)
-                if (dt > look::kHorizon) { ++v.beyond; r = fmt::format("BEYOND-LOOK-AHEAD (the click was judged safe for {} ticks, you died {} ticks after it; {} button changes since)", look::kHorizon, dt, later); }
-                else if (later > 2) { ++v.yours; r = fmt::format("YOURS (judged safe, but you clicked {} more times before dying {} ticks after it)", later, dt); }
+                if (later > 2 || (later > 1 && dt > 12)) { ++v.yours; r = fmt::format("YOURS (judged safe, but you clicked {} more times before dying {} ticks after it)", later, dt); }
+                else if (dt > look::kHorizon) { ++v.beyond; r = fmt::format("BEYOND-LOOK-AHEAD (the click was judged safe for {} ticks, you died {} ticks after it; {} button changes since)", look::kHorizon, dt, later); }
                 else { ++v.mod; r = fmt::format("MOD? (judged safe for {} ticks, no later click of yours, died {} ticks after it)", look::kHorizon, dt); }
             } else if (n.find("no tick") != std::string::npos || n.find("window ended") != std::string::npos) {
                 ++v.yours; r = "YOURS (the mod found no tick in the window that survives)";
@@ -351,14 +353,12 @@ namespace {
     }
 
     void note(std::string why) {
-        if (!debugGraph()) {
-            // v2.1.53: holds and orb decisions are always logged, so a log
-            // from a normal run (Debug Graph off) can still explain them.
-            if (why.find("held") != std::string::npos || why.find("orb") != std::string::npos)
-                plog::info("PIB: {}", why);
-            return;
-        }
-        plog::info("PIB: {}", why);
+        // v2.1.53: holds and orb decisions are always logged, so a log from a
+        // normal run (Debug Graph off) can still explain them. v2.1.54: the
+        // decision is also always remembered, so death verdicts work with
+        // Debug Graph off (117 of ~530 deaths were UNKNOWN for that reason).
+        if (debugGraph() || why.find("held") != std::string::npos || why.find("orb") != std::string::npos)
+            plog::info("PIB: {}", why);
         g_decNote = why; g_decTick = g_tick; g_decSerial = g_inputSerial; g_decRooms.clear(); g_decReach.clear();
         g_lastWhy = std::move(why);
     }
@@ -610,6 +610,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         b.recheck = true;
         b.target = target;
         b.left = left;
+        b.leftStart = left;
         b.cubeRule = true;
     }
 
@@ -808,7 +809,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     void recheck(int idx, PlayerObject* p) {
         auto& b = g_buf[idx];
         if (--b.left <= 0) {
-            note(fmt::format("{} press sent: window ended", modeName(p)));
+            note(fmt::format("{} press sent: window ended after holding {} ticks (blind hold)", modeName(p), b.leftStart));
             return send(idx, b.target);
         }
         long long left = kFrameUs - g_frameUsedUs;
@@ -826,7 +827,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         g_frameUsedUs += sim::elapsedUs();
         if (r == Res::Unknown) ++g_tally.recheckUnknown;
         if (r == Res::Yes) {
-            note(fmt::format("{} press sent: you can be saved now", modeName(p)));
+            note(fmt::format("{} press sent: you can be saved now, after holding {} of {} ticks", modeName(p), b.leftStart - b.left, b.leftStart));
             send(idx, b.target);
         }
     }
@@ -884,6 +885,22 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                     ++g_tally.spamWouldHold;
                     note(fmt::format("wave {} sent now: your usual gap is {} ticks and this click lasts {}, so your rhythm stays yours",
                         what, usual, room0));
+                    if (verboseLog() && !sim::overBudget()) {
+                        // v2.1.54: vetoed decisions get a record too, so a replay can
+                        // count what a hold would have done.
+                        std::string rooms; std::vector<int> ri;
+                        int Wv = std::min(fullWindow, e.baseEnd);
+                        for (int d = 0; d <= Wv && d < 64; ++d) {
+                            int r = e.room(d, target);
+                            ri.push_back(r < 0 ? 0 : r);
+                            rooms += r < 0 ? "?" : r == kSurvived ? "S" : fmt::format("{}", r);
+                            rooms += ' ';
+                            if (sim::overBudget()) break;
+                        }
+                        g_decRooms = ri; g_decReach.clear();
+                        plog::info("PIB V(veto): tick {} {} at {:.1f},{:.1f} usual {} window {} baseEnd {} room[d]= {}",
+                            g_tick, what, p->getPositionX(), p->getPositionY(), usual, fullWindow, e.baseEnd, rooms);
+                    }
                     return send(idx, target);
                 }
             }
@@ -1224,8 +1241,11 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             g_doomUntil = -1;
         }
         g_inOurCmd = true;
-        if (debugGraph() && g_settingsLogged != this) {
+        if (g_settingsLogged != this) {
             g_settingsLogged = this;
+            // v2.1.54: always stamps the version and the level, so a log says what produced it.
+            plog::info("PIB version {}; level \"{}\"; debug graph {}, verbose log {}", Mod::get()->getVersion().toVString(),
+                m_level ? std::string(m_level->m_levelName) : std::string("?"), debugGraph() ? "on" : "off", verboseLog() ? "on" : "off");
             plog::info("PIB setting: Click Between Steps {}, click on steps {}",
                 m_clickBetweenSteps ? "on" : "off", m_clickOnSteps ? "on" : "off");
         }
@@ -1748,6 +1768,7 @@ class $modify(PIBPlayLayer, PlayLayer) {
         if (g_doomUntil >= 0) { ++g_tally.doomedDied; g_doomUntil = -1; }
         flushTally(true);
         clearState();
+        g_decNote.clear(); g_decRooms.clear(); g_decReach.clear();
         PlayLayer::resetLevel();
         g_resetTick = g_tick;
     }
