@@ -858,8 +858,14 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             static std::vector<int> inTicks;
             if (!inTicks.empty() && g_tick < inTicks.back()) inTicks.clear();
             inTicks.push_back(g_tick);
-            while (inTicks.size() > 1 && g_tick - inTicks.front() > 120) inTicks.erase(inTicks.begin());
-            if (wave && spamRules() && inTicks.size() >= 3 && room0 >= 0 && room0 != kSurvived && !sim::overBudget()) {
+            while (inTicks.size() > 4) inTicks.erase(inTicks.begin());
+            // v2.1.49: spam = your last 4 inputs each came within 30 ticks
+            // (0.125 s) of the one before. In your log the end of Dénouement
+            // has gaps of 19-28 ticks; the zigzag at the start has a median
+            // of 48, so it no longer counts.
+            bool steadySpam = inTicks.size() >= 4;
+            for (size_t i = 1; steadySpam && i < inTicks.size(); ++i) if (inTicks[i] - inTicks[i - 1] > 30) steadySpam = false;
+            if (wave && spamRules() && steadySpam && room0 >= 0 && room0 != kSurvived && !sim::overBudget()) {
                 int Wv = std::min(fullWindow, e.baseEnd);
                 int good = 0, hd = -1;
                 for (int d = 0; d <= Wv && d < 64 && !sim::overBudget(); ++d) {
