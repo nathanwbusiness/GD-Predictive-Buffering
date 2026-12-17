@@ -284,7 +284,7 @@ namespace {
     // v2.1.42 (Nathan: "classify my deaths as my fault or the mod's"): the
     // last wave decision is kept so a real death can be sorted at once.
     std::string g_decNote;
-    int g_decTick = -1;
+    int g_decTick = -1, g_decSerial = 0;
     std::vector<int> g_decRooms;
     std::string g_decReach;
     struct Verdicts { int yours = 0, held = 0, mod = 0, unknown = 0, beyond = 0; } g_verdicts;
@@ -304,7 +304,8 @@ namespace {
             auto h = n.find(" held ");
             int hold = h != std::string::npos && h + 6 < n.size() && n[h + 6] >= '0' && n[h + 6] <= '9' ? std::atoi(n.c_str() + h + 6) : -1;
             int best = 0;
-            for (int x : R) best = std::max(best, x);
+            for (size_t i = 0; i < R.size(); ++i)
+                if (g_decReach.empty() || i >= g_decReach.size() || g_decReach[i] == 'Y' || i == 0) best = std::max(best, R[i]);
             if (hold >= 0 && hold < static_cast<int>(R.size())) {
                 int rr = R[hold];
                 if (rr == INT_MAX) { ++v.mod; r = "MOD? (held to a tick the simulation said survives everything)"; }
@@ -321,8 +322,10 @@ namespace {
                 // ticks). A death inside that stretch = the simulation was
                 // wrong; a death after it = the look-ahead was too short.
                 int dt = g_tick - g_decTick;
-                if (dt > look::kHorizon) { ++v.beyond; r = fmt::format("BEYOND-LOOK-AHEAD (the click was judged safe for {} ticks, you died {} ticks after it)", look::kHorizon, dt); }
-                else { ++v.mod; r = fmt::format("MOD? (judged safe for {} ticks, died {} ticks after it)", look::kHorizon, dt); }
+                int later = g_inputSerial - g_decSerial; // button changes since (the decided click itself counts 1-2)
+                if (dt > look::kHorizon) { ++v.beyond; r = fmt::format("BEYOND-LOOK-AHEAD (the click was judged safe for {} ticks, you died {} ticks after it; {} button changes since)", look::kHorizon, dt, later); }
+                else if (later > 2) { ++v.yours; r = fmt::format("YOURS (judged safe, but you clicked {} more times before dying {} ticks after it)", later, dt); }
+                else { ++v.mod; r = fmt::format("MOD? (judged safe for {} ticks, no later click of yours, died {} ticks after it)", look::kHorizon, dt); }
             } else if (n.find("no tick") != std::string::npos || n.find("window ended") != std::string::npos) {
                 ++v.yours; r = "YOURS (the mod found no tick in the window that survives)";
             } else if (n.find("best") != std::string::npos && n.find("at +0)") != std::string::npos) {
@@ -336,7 +339,7 @@ namespace {
     void note(std::string why) {
         if (!debugGraph()) return;
         plog::info("PIB: {}", why);
-        g_decNote = why; g_decTick = g_tick; g_decRooms.clear(); g_decReach.clear();
+        g_decNote = why; g_decTick = g_tick; g_decSerial = g_inputSerial; g_decRooms.clear(); g_decReach.clear();
         g_lastWhy = std::move(why);
     }
 
