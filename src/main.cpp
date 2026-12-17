@@ -70,6 +70,7 @@ namespace {
     bool debugGraph() { return setting<bool>("debug-graph"); }
     bool verboseLog() { return setting<bool>("verbose-log"); }
     bool spamRules() { return setting<bool>("spam-rules"); }
+    int maxHoldSetting() { return std::clamp<int>(static_cast<int>(setting<int64_t>("max-hold")), 1, 16); }
 
     // The buffer window is set in physics ticks (GD's fixed 240 per second
     // steps), so it covers the same time on every PC: 1 tick to half a second.
@@ -429,7 +430,7 @@ namespace {
                 if (prof::phaseSteps[i]) ph += fmt::format(" {} {} ({:.0f}%);", prof::phaseNames[i], prof::phaseSteps[i], all ? 100.0 * prof::phaseSteps[i] / all : 0.0);
             plog::info("PIB steps by phase, input decisions only ({} in all):{}", all, ph);
             plog::info("PIB log cost: {}", plog::takeStats());
-            plog::info("PIB spam rules: {} spam decisions, {} left alone because the click lasts until your next one; ", t.spamDecisions, t.spamWouldHold);
+            plog::info("PIB rhythm veto: {} decisions with a known rhythm, {} left alone because the click lasts until your next one; ", t.spamDecisions, t.spamWouldHold);
             plog::info("PIB death verdicts so far: yours {}, held {}, mod {}, beyond look-ahead {}, unknown {}", g_verdicts.yours, g_verdicts.held, g_verdicts.mod, g_verdicts.beyond, g_verdicts.unknown);
             prof::reset();
         }
@@ -833,7 +834,8 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         bool wave = p->m_isDart;
         int fullWindow = window;
         if (wave) {
-            window = std::min(window, kWaveMaxHold);
+            window = std::min({window, kWaveMaxHold, maxHoldSetting()});
+            fullWindow = std::min(fullWindow, maxHoldSetting());
             sim::startClock(kWaveSoftUs, kWaveHardUs);
         } else {
             sim::startClock(kDecideSoftUs, kDecideHardUs);
@@ -845,33 +847,39 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         // v2.1.37: optional detailed record of this wave decision for offline
         // analysis (Settings > Verbose Log). The look-ahead run for it is
         // extra, so it only happens when the setting is on.
-        // v2.1.50 (Nathan: spamming feels bad because a hold shifts a steady
-        // rhythm; 3-0 vote after a replay of ~4000 logged decisions): in a
-        // steady spam (your last 4 inputs each within 30 ticks of the one
-        // before) the mod never holds a click that would last until your
-        // usual next click anyway (usual = median of your last 3 gaps, +3
-        // ticks of margin). Holds that save you (sending now would crash
-        // before that click) still happen under the normal rules. In the
-        // replay this kept 189 of 197 needed holds and dropped 320 of 335
-        // unneeded ones. Settings > Spam Rules off = the old rules.
+        // v2.1.51 rhythm veto (Nathan: the mod "fights" him in spam entry,
+        // slow up/down and curves; 3-0 vote after replaying ~1700 logged
+        // holds from 12 logs). A click that would last until your usual next
+        // click anyway is never held: usual = median of your last 3 gaps
+        // when they are fairly even (longest <= 3x shortest + 2), or the
+        // average of 2 gaps that are both <= 30 ticks and within 40% of each
+        // other (a spam starting). +3 ticks of margin. Holds that save you
+        // (sending now would crash before that click) still happen. Replay:
+        // 18 of ~770 needed holds lost, ~400 unneeded holds dropped; older
+        // logs: 3 of 202 lost. Settings > Spam Rules off = old rules.
         {
             static std::vector<int> inTicks;
             if (!inTicks.empty() && g_tick < inTicks.back()) inTicks.clear();
             inTicks.push_back(g_tick);
             while (inTicks.size() > 4) inTicks.erase(inTicks.begin());
-            bool steadySpam = inTicks.size() >= 4;
-            int gaps[3] = {0, 0, 0};
-            for (size_t i = 1; steadySpam && i < inTicks.size(); ++i) {
-                gaps[i - 1] = inTicks[i] - inTicks[i - 1];
-                if (gaps[i - 1] > 30) steadySpam = false;
+            int usual = -1;
+            if (inTicks.size() == 4) {
+                int g0 = inTicks[1] - inTicks[0], g1 = inTicks[2] - inTicks[1], g2 = inTicks[3] - inTicks[2];
+                int lo = std::min({g0, g1, g2}), hi = std::max({g0, g1, g2});
+                if (lo > 0 && hi <= 3 * lo + 2) usual = std::max(std::min(g0, g1), std::min(std::max(g0, g1), g2));
             }
-            if (wave && spamRules() && steadySpam && room0 >= 0 && room0 != kSurvived) {
-                int med = std::max(std::min(gaps[0], gaps[1]), std::min(std::max(gaps[0], gaps[1]), gaps[2]));
+            if (usual < 0 && inTicks.size() >= 3) {
+                int g1 = inTicks[inTicks.size() - 2] - inTicks[inTicks.size() - 3];
+                int g2 = inTicks[inTicks.size() - 1] - inTicks[inTicks.size() - 2];
+                int hi = std::max(g1, g2), lo = std::min(g1, g2);
+                if (lo > 0 && hi <= 30 && hi - lo <= hi * 4 / 10) usual = (g1 + g2) / 2;
+            }
+            if (wave && spamRules() && usual > 0 && room0 >= 0 && room0 != kSurvived) {
                 ++g_tally.spamDecisions;
-                if (room0 >= med + 3) {
+                if (room0 >= usual + 3) {
                     ++g_tally.spamWouldHold;
-                    note(fmt::format("wave {} sent now in a spam: your usual gap is {} ticks and this click lasts {}, so your rhythm stays yours",
-                        what, med, room0));
+                    note(fmt::format("wave {} sent now: your usual gap is {} ticks and this click lasts {}, so your rhythm stays yours",
+                        what, usual, room0));
                     return send(idx, target);
                 }
             }
@@ -1047,7 +1055,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         }
 
         auto endOf = [&](int d, int room) { return room == kSurvived ? INT_MAX : d + room; };
-        int maxD = std::min({window, e.baseEnd, kWaveMaxHold});
+        int maxD = std::min({window, e.baseEnd, kWaveMaxHold, maxHoldSetting()});
         std::string why0;
         auto why = [&] {
             if (debugGraph() && why0.empty()) {
