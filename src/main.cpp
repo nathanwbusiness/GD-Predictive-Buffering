@@ -284,9 +284,10 @@ namespace {
     // v2.1.42 (Nathan: "classify my deaths as my fault or the mod's"): the
     // last wave decision is kept so a real death can be sorted at once.
     std::string g_decNote;
+    int g_decTick = -1;
     std::vector<int> g_decRooms;
     std::string g_decReach;
-    struct Verdicts { int yours = 0, held = 0, mod = 0, unknown = 0; } g_verdicts;
+    struct Verdicts { int yours = 0, held = 0, mod = 0, unknown = 0, beyond = 0; } g_verdicts;
 
     // YOURS: the mod sent your click as it was and nothing in the window did
     // better, or no decision came before the death. HELD: the mod delayed
@@ -315,6 +316,15 @@ namespace {
                 if (best == INT_MAX && r0 != INT_MAX) { ++v.mod; r = fmt::format("MOD (sent now, room {}, but a tick surviving everything existed)", r0); }
                 else if (best >= 20 && best >= r0 + 16 && r0 != INT_MAX) { ++v.mod; r = fmt::format("MOD? (sent now, room {}, a tick with room {} existed)", r0, best); }
                 else { ++v.yours; r = fmt::format("YOURS (nothing in the window beat room {}; best {})", r0, best == INT_MAX ? 999 : best); }
+            } else if (n.find("whole look-ahead") != std::string::npos || n.find("saved from it") != std::string::npos) {
+                // The mod said this click survives the whole look-ahead (120
+                // ticks). A death inside that stretch = the simulation was
+                // wrong; a death after it = the look-ahead was too short.
+                int dt = g_tick - g_decTick;
+                if (dt > sim::kHorizon) { ++v.beyond; r = fmt::format("BEYOND-LOOK-AHEAD (the click was judged safe for {} ticks, you died {} ticks after it)", sim::kHorizon, dt); }
+                else { ++v.mod; r = fmt::format("MOD? (judged safe for {} ticks, died {} ticks after it)", sim::kHorizon, dt); }
+            } else if (n.find("no tick") != std::string::npos || n.find("window ended") != std::string::npos) {
+                ++v.yours; r = "YOURS (the mod found no tick in the window that survives)";
             } else if (n.find("best") != std::string::npos && n.find("at +0)") != std::string::npos) {
                 ++v.yours; r = "YOURS (best tick was now)";
             } else { ++v.unknown; r = "UNKNOWN (no room data; turn Verbose Log on)"; }
@@ -326,7 +336,7 @@ namespace {
     void note(std::string why) {
         if (!debugGraph()) return;
         plog::info("PIB: {}", why);
-        g_decNote = why; g_decRooms.clear(); g_decReach.clear();
+        g_decNote = why; g_decTick = g_tick; g_decRooms.clear(); g_decReach.clear();
         g_lastWhy = std::move(why);
     }
 
@@ -403,7 +413,7 @@ namespace {
             plog::info("PIB steps by phase, input decisions only ({} in all):{}", all, ph);
             plog::info("PIB log cost: {}", plog::takeStats());
             plog::info("PIB spam (log only): {} close calls, {} would have held; ", t.spamDecisions, t.spamWouldHold);
-            plog::info("PIB death verdicts so far: yours {}, held {}, mod {}, unknown {}", g_verdicts.yours, g_verdicts.held, g_verdicts.mod, g_verdicts.unknown);
+            plog::info("PIB death verdicts so far: yours {}, held {}, mod {}, beyond look-ahead {}, unknown {}", g_verdicts.yours, g_verdicts.held, g_verdicts.mod, g_verdicts.beyond, g_verdicts.unknown);
             prof::reset();
         }
         t = Tally{};
