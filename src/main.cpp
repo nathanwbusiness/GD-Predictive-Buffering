@@ -289,6 +289,19 @@ namespace {
     std::string g_decReach;
     struct Verdicts { int yours = 0, held = 0, mod = 0, unknown = 0, beyond = 0; } g_verdicts;
 
+    // At a real death: what the hidden player predicted at your last input,
+    // and where its path first left yours. Same death tick = the simulation
+    // was right and the click's later path (e.g. a release) wasn't foreseen.
+    std::string predNote(GJBaseGameLayer* layer) {
+        auto& pr = g_pred;
+        if (pr.layer != layer || pr.serial != g_inputSerial) return " [no prediction from your last input]";
+        int rel = g_tick - pr.start;
+        std::string d = pr.death == INT_MAX ? "no crash within the predicted stretch" : fmt::format("crash predicted {} ticks after it", pr.death);
+        std::string off = pr.firstOff[0] < 0 ? "path matched until the end" : pr.firstOff[0] >= 1000 ? "path matched all the way" :
+            fmt::format("path left yours {} ticks after it", pr.firstOff[0]);
+        return fmt::format(" [your last input was {} ticks ago; {}; {}]", rel, d, off);
+    }
+
     // YOURS: the mod sent your click as it was and nothing in the window did
     // better, or no decision came before the death. HELD: the mod delayed
     // the click to the best tick it found; the death came after. MOD: the
@@ -1266,7 +1279,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     void predictionCheck(PlayerObject* p) {
         auto& pr = g_pred;
         auto& st = g_stats;
-        constexpr int kTrack = 10;
+        constexpr int kTrack = 60; // v2.1.46: followed for 60 ticks (was 10) so a death can be compared with the path predicted at your last input
         if (pr.layer == this && pr.serial == g_inputSerial) {
             if (pr.done) return;
             int rel = g_tick - pr.start;
@@ -1699,7 +1712,7 @@ class $modify(PIBPlayLayer, PlayLayer) {
         if (debugGraph() && !sim::running && player == m_player1 && !wasDead && player->m_isDead && g_realDeathLogs++ < 300) {
             auto pos = player->getPosition();
             plog::urgent("PIB real death: object {} type {} at {:.0f},{:.0f} ({}) -> {}", object ? object->m_objectID : -1,
-                object ? static_cast<int>(object->m_objectType) : -1, pos.x, pos.y, modeName(player), verdictNow());
+                object ? static_cast<int>(object->m_objectType) : -1, pos.x, pos.y, modeName(player), verdictNow() + predNote(this));
         }
     }
 
