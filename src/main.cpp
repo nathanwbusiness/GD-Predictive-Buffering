@@ -70,7 +70,6 @@ namespace {
     bool debugGraph() { return setting<bool>("debug-graph"); }
     bool verboseLog() { return setting<bool>("verbose-log"); }
     bool spamRules() { return setting<bool>("spam-rules"); }
-    int maxHoldSetting() { return std::clamp<int>(static_cast<int>(setting<int64_t>("max-hold")), 1, 16); }
 
     // The buffer window is set in physics ticks (GD's fixed 240 per second
     // steps), so it covers the same time on every PC: 1 tick to half a second.
@@ -834,8 +833,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         bool wave = p->m_isDart;
         int fullWindow = window;
         if (wave) {
-            window = std::min({window, kWaveMaxHold, maxHoldSetting()});
-            fullWindow = std::min(fullWindow, maxHoldSetting());
+            window = std::min(window, kWaveMaxHold);
             sim::startClock(kWaveSoftUs, kWaveHardUs);
         } else {
             sim::startClock(kDecideSoftUs, kDecideHardUs);
@@ -850,7 +848,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         // v2.1.51 rhythm veto (Nathan: the mod "fights" him in spam entry,
         // slow up/down and curves; 3-0 vote after replaying ~1700 logged
         // holds from 12 logs). A click that would last until your usual next
-        // click anyway is never held: usual = median of your last 3 gaps
+        // click anyway (by 8 ticks) is never held: usual = median of your last 3 gaps
         // when they are fairly even (longest <= 3x shortest + 2), or the
         // average of 2 gaps that are both <= 30 ticks and within 40% of each
         // other (a spam starting). +3 ticks of margin. Holds that save you
@@ -876,7 +874,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             }
             if (wave && spamRules() && usual > 0 && room0 >= 0 && room0 != kSurvived) {
                 ++g_tally.spamDecisions;
-                if (room0 >= usual + 3) {
+                if (room0 >= usual + 8) {
                     ++g_tally.spamWouldHold;
                     note(fmt::format("wave {} sent now: your usual gap is {} ticks and this click lasts {}, so your rhythm stays yours",
                         what, usual, room0));
@@ -1055,7 +1053,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         }
 
         auto endOf = [&](int d, int room) { return room == kSurvived ? INT_MAX : d + room; };
-        int maxD = std::min({window, e.baseEnd, kWaveMaxHold, maxHoldSetting()});
+        int maxD = std::min({window, e.baseEnd, kWaveMaxHold});
         std::string why0;
         auto why = [&] {
             if (debugGraph() && why0.empty()) {
