@@ -1394,7 +1394,12 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             }
         }
         // v2.1.63: moving hazards are tested where they are at the hidden player's x.
-        struct Moved { GameObject* o; CCPoint p; };
+        // v2.1.64: written straight into the object's position (setPosition in
+        // v2.1.63 also moves every child sprite and cost ~2.7 us per look-ahead
+        // step, 2.4x a whole step). From GeometryDash.exe: m_positionX/Y are what
+        // getRealPosition and the rect / oriented box are built from, and the
+        // two dirty flags make them rebuild.
+        struct Moved { GameObject* o; double x, y; };
         static std::vector<Moved> moved;
         moved.clear();
         if (!g_tracks.empty() && g_moversLayer == this) {
@@ -1402,17 +1407,21 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             for (auto& t : g_tracks) {
                 float ox, oy;
                 if (!t.o || !predicted(t, hx - 1.f, ox, oy)) continue;
-                auto cur = t.o->getPosition();
-                if (std::fabs(cur.x - ox) + std::fabs(cur.y - oy) < 0.05f) continue;
-                moved.push_back({t.o, cur});
-                t.o->setPosition(ccp(ox, oy));
+                double cx = t.o->m_positionX, cy = t.o->m_positionY;
+                if (std::fabs(cx - ox) + std::fabs(cy - oy) < 0.05) continue;
+                moved.push_back({t.o, cx, cy});
+                t.o->m_positionX = ox; t.o->m_positionY = oy;
+                t.o->m_isObjectRectDirty = true; t.o->m_isOrientedBoxDirty = true;
                 if (std::fabs(ox - hx) + std::fabs(oy - hy) < 120.f && std::find(keep.begin(), keep.end(), t.o) == keep.end())
                     keep.push_back(t.o);
                 ++g_trackOverrides;
             }
         }
         GJBaseGameLayer::collisionCheckObjects(player, &keep, static_cast<int>(keep.size()), dt);
-        for (auto it = moved.rbegin(); it != moved.rend(); ++it) it->o->setPosition(it->p);
+        for (auto it = moved.rbegin(); it != moved.rend(); ++it) {
+            it->o->m_positionX = it->x; it->o->m_positionY = it->y;
+            it->o->m_isObjectRectDirty = true; it->o->m_isOrientedBoxDirty = true;
+        }
     }
 
     // ---- once per physics tick -----------------------------------------------------
