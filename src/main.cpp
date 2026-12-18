@@ -36,6 +36,7 @@
 // ---------------------------------------------------------------------------
 
 #include "sim.hpp"
+#include "plog.hpp"
 
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
@@ -59,6 +60,10 @@ namespace {
 
     // Look-ahead time limits, so inputs never cause lag spikes.
     constexpr long long kDecideSoftUs = 8000, kDecideHardUs = 12000;   // per input
+    // v2.1.55 (2-1 vote): cube-like presses get a bigger look-ahead budget. In
+    // Slaughterhouse (log 21.55.15) 45 presses timed out and were blind-held;
+    // 20 deaths came while the click was still pending.
+    constexpr long long kCubeSoftUs = 16000, kCubeHardUs = 22000;
     constexpr long long kFrameUs = 4000;                                // per frame, for re-checks
     constexpr long long kDebugUs = 3000;                                // per frame, debug graph
     constexpr long long kGraphReachUs = 10000;                          // debug graph, wave way-on search (every ~6 frames)
@@ -67,6 +72,8 @@ namespace {
     template <class T> T setting(char const* key) { return Mod::get()->getSettingValue<T>(key); }
     bool enabled()    { return setting<bool>("enabled"); }
     bool debugGraph() { return setting<bool>("debug-graph"); }
+    bool verboseLog() { return setting<bool>("verbose-log"); }
+    bool spamRules() { return setting<bool>("spam-rules"); }
 
     // The buffer window is set in physics ticks (GD's fixed 240 per second
     // steps), so it covers the same time on every PC: 1 tick to half a second.
@@ -87,6 +94,7 @@ namespace {
         int wait = 0;            // fixed tick: ticks until it's sent
         bool recheck = false;    // cube rule: re-checked every tick instead
         int left = 0;            // recheck: ticks left in the window
+        int leftStart = 0;       // recheck: window at the start (v2.1.54: for logging how long it was held)
         bool cubeRule = false;   // the pending input uses the cube rule
         bool rescued = false;    // the mod let go for you while you still hold
         int holdOkUntil = 0;     // rescue check: holding is known safe until this tick
@@ -250,8 +258,8 @@ namespace {
         auto* o = sim::killer;
         std::string how = *sim::deathHow ? sim::deathHow
             : o->m_objectType == GameObjectType::Solid ? "wall or block side" : "spike or hazard";
-        return fmt::format(" (hidden player hit object {} type {}, {}, at {:.0f},{:.0f}; it was at {:.0f},{:.0f})",
-            o->m_objectID, static_cast<int>(o->m_objectType), how, o->getPositionX(), o->getPositionY(),
+        return fmt::format(" (hidden player hit object {} type {}, {}, groups {}, at {:.0f},{:.0f}; it was at {:.0f},{:.0f})",
+            o->m_objectID, static_cast<int>(o->m_objectType), how, static_cast<int>(o->m_groupCount), o->getPositionX(), o->getPositionY(),
             sim::deathPos.x, sim::deathPos.y);
     }
     char const* modeName(PlayerObject* p) {
@@ -265,9 +273,111 @@ namespace {
         return "cube";
     }
 
+    // Same text on both sides of an equal sign, repeats written as "x7": a
+    // log line that said the same thing 7 times now says it once.
+    std::string rle(std::vector<std::string> const& v) {
+        std::string r;
+        for (size_t i = 0; i < v.size();) {
+            size_t j = i;
+            while (j < v.size() && v[j] == v[i]) ++j;
+            r += ' ' + v[i];
+            if (j - i > 1) r += fmt::format("x{}", j - i);
+            i = j;
+        }
+        return r;
+    }
+
+    // v2.1.42 (Nathan: "classify my deaths as my fault or the mod's"): the
+    // last wave decision is kept so a real death can be sorted at once.
+    std::string g_decNote;
+    int g_decTick = -1, g_decSerial = 0;
+    std::vector<int> g_decRooms;
+    std::string g_decReach;
+    struct Verdicts { int yours = 0, held = 0, mod = 0, unknown = 0, beyond = 0; } g_verdicts;
+
+    // At a real death: what the hidden player predicted at your last input,
+    // and where its path first left yours. Same death tick = the simulation
+    // was right and the click's later path (e.g. a release) wasn't foreseen.
+    std::string predNote(GJBaseGameLayer* layer) {
+        auto& pr = g_pred;
+        if (pr.layer != layer || pr.serial != g_inputSerial) return " [no prediction from your last input]";
+        int rel = g_tick - pr.start;
+        std::string d = pr.death == INT_MAX ? "no crash within the predicted stretch" : fmt::format("crash predicted {} ticks after it", pr.death);
+        std::string off = pr.firstOff[0] < 0 ? "path matched until the end" : pr.firstOff[0] >= 1000 ? "path matched all the way" :
+            fmt::format("path left yours {} ticks after it", pr.firstOff[0]);
+        return fmt::format(" [your last input was {} ticks ago; {}; {}]", rel, d, off);
+    }
+
+    // YOURS: the mod sent your click as it was and nothing in the window did
+    // better, or no decision came before the death. HELD: the mod delayed
+    // the click to the best tick it found; the death came after. MOD: the
+    // mod held to a tick that wasn't the best one, or sent now when a tick
+    // that survives everything (or lasts 16+ ticks longer) existed.
+    std::string verdictNow() {
+        auto& v = g_verdicts;
+        std::string r;
+        auto const& n = g_decNote;
+        if (n.empty()) { ++v.yours; r = "YOURS (no mod decision before this death)"; }
+        else {
+            auto& R = g_decRooms;
+            auto h = n.find(" held ");
+            int hold = h != std::string::npos && h + 6 < n.size() && n[h + 6] >= '0' && n[h + 6] <= '9' ? std::atoi(n.c_str() + h + 6) : -1;
+            int best = 0;
+            for (size_t i = 0; i < R.size(); ++i)
+                if (g_decReach.empty() || i >= g_decReach.size() || g_decReach[i] == 'Y' || i == 0) best = std::max(best, R[i]);
+            if (n.find("rhythm stays yours") != std::string::npos) {
+                // v2.1.56: the rhythm veto sent your click as pressed on purpose
+                // (it lasts past your usual next click). Not the mod's choice.
+                ++v.yours; r = "YOURS (rhythm veto kept your click; it lasts past your usual gap)";
+            } else if (hold >= 0 && hold < static_cast<int>(R.size()) && static_cast<int>(g_decReach.size()) > hold &&
+                       g_decReach[hold] == 'Y' && g_decReach[0] != 'Y') {
+                // v2.1.56: every way from now on dies; the hold went to the first tick with a way through
+                // (21.41.29 'wave test 1': held 9 to room 1, labelled MOD because room 8 existed at +0).
+                ++v.held; r = fmt::format("HELD (held {} ticks: dead end now, a way through from that tick; the death came after)", hold);
+            } else if (hold >= 0 && hold < static_cast<int>(R.size())) {
+                int rr = R[hold];
+                if (rr == INT_MAX && g_inputSerial - g_decSerial > 2) { ++v.yours; r = fmt::format("YOURS (held to a safe tick, but you clicked {} more times before dying)", g_inputSerial - g_decSerial); }
+                else if (rr == INT_MAX) { ++v.mod; r = "MOD? (held to a tick the simulation said survives everything)"; }
+                else if (best != INT_MAX && best > rr + 2) { ++v.mod; r = fmt::format("MOD (held to room {}, a tick with room {} existed)", rr, best); }
+                else { ++v.held; r = fmt::format("HELD (held {} ticks to the best tick, room {}; the death came after)", hold, rr); }
+            } else if (hold >= 0) { ++v.held; r = fmt::format("HELD ({} ticks)", hold); }
+            else if (!R.empty()) {
+                int r0 = R[0];
+                if (best == INT_MAX && r0 != INT_MAX) { ++v.mod; r = fmt::format("MOD (sent now, room {}, but a tick surviving everything existed)", r0); }
+                else if (best >= 20 && best >= r0 + 16 && r0 != INT_MAX) { ++v.mod; r = fmt::format("MOD? (sent now, room {}, a tick with room {} existed)", r0, best); }
+                else { ++v.yours; r = fmt::format("YOURS (nothing in the window beat room {}; best {})", r0, best == INT_MAX ? 999 : best); }
+            } else if (n.find("whole look-ahead") != std::string::npos || n.find("saved from it") != std::string::npos) {
+                // The mod said this click survives the whole look-ahead (120
+                // ticks). A death inside that stretch = the simulation was
+                // wrong; a death after it = the look-ahead was too short.
+                int dt = g_tick - g_decTick;
+                int later = g_inputSerial - g_decSerial; // button changes since (the decided click itself counts 1-2)
+                if (later > 2 || (later > 1 && dt > 12)) { ++v.yours; r = fmt::format("YOURS (judged safe, but you clicked {} more times before dying {} ticks after it)", later, dt); }
+                else if (dt > look::kHorizon) { ++v.beyond; r = fmt::format("BEYOND-LOOK-AHEAD (the click was judged safe for {} ticks, you died {} ticks after it; {} button changes since)", look::kHorizon, dt, later); }
+                else { ++v.mod; r = fmt::format("MOD? (judged safe for {} ticks, no later click of yours, died {} ticks after it)", look::kHorizon, dt); }
+            } else if (n.find("no tick") != std::string::npos || n.find("window ended") != std::string::npos) {
+                ++v.yours; r = "YOURS (the mod found no tick in the window that survives)";
+            } else if (n.find("best") != std::string::npos && n.find("at +0)") != std::string::npos) {
+                ++v.yours; r = "YOURS (best tick was now)";
+            } else if (n.find("you can be saved now, after holding") != std::string::npos) {
+                ++v.held; r = "HELD (a blind hold ended on a tick the look-ahead accepted; the death came after)";
+            } else if (n.find("sent now") != std::string::npos || n.find("window ended") != std::string::npos) {
+                // v2.1.57: cube/ship/ball notes carry no room data; "sent now" = your click as pressed.
+                ++v.yours; r = "YOURS (the mod sent your click as pressed)";
+            } else { ++v.unknown; r = "UNKNOWN (no room data; turn Verbose Log on)"; }
+        }
+        g_decNote.clear(); g_decRooms.clear(); g_decReach.clear();
+        return r;
+    }
+
     void note(std::string why) {
-        if (!debugGraph()) return;
-        log::info("PIB: {}", why);
+        // v2.1.53: holds and orb decisions are always logged, so a log from a
+        // normal run (Debug Graph off) can still explain them. v2.1.54: the
+        // decision is also always remembered, so death verdicts work with
+        // Debug Graph off (117 of ~530 deaths were UNKNOWN for that reason).
+        if (debugGraph() || why.find("held") != std::string::npos || why.find("orb") != std::string::npos)
+            plog::info("PIB: {}", why);
+        g_decNote = why; g_decTick = g_tick; g_decSerial = g_inputSerial; g_decRooms.clear(); g_decReach.clear();
         g_lastWhy = std::move(why);
     }
 
@@ -285,6 +395,7 @@ namespace {
         int doomed = 0, doomedSurvived = 0, doomedDied = 0, doomedFar = 0;
         int oneGoHeld = 0, dashHeld = 0;
         int reachHeld = 0, reachDoomed = 0, reachUnsure = 0;
+        int spamDecisions = 0, spamWouldHold = 0;
         int slackHeld = 0, slackSent = 0, slackUnsure = 0, slackFar = 0;
         int dpOverrides = 0, dpUnsure = 0, dpExactNo = 0; // wave: exact search vs the quick one
         std::map<std::string, int> byMode;
@@ -301,7 +412,7 @@ namespace {
         if (!force && g_tick - t.lastLogTick < 2400) return;
         std::string modes;
         for (auto const& [m, n] : t.byMode) modes += fmt::format(" {}={}", m, n);
-        log::info("PIB summary: {} inputs decided (sent as you pressed {}, held {} by {:.1f} ticks on average, "
+        plog::info("PIB summary: {} inputs decided (sent as you pressed {}, held {} by {:.1f} ticks on average, "
             "look-ahead ran out of time on {}); decision time avg {} us, max {} us; held re-checks skipped for "
             "lack of time {}, unanswered {}; rescue releases {}; look-ahead steps avg {} max {}; "
             "judged 'no way out' {} (of which far away and ignored {}), then you survived {}, died {}; "
@@ -312,6 +423,40 @@ namespace {
             t.rescues, t.decisions ? t.stepsTotal / t.decisions : 0, t.stepsMax, t.doomed, t.doomedFar,
             t.doomedSurvived, t.doomedDied, t.dpExactNo, t.dpOverrides, t.dpUnsure,
             t.reachHeld, t.reachDoomed, t.reachUnsure, t.oneGoHeld, t.dashHeld, t.slackHeld, t.slackSent, t.slackUnsure, t.slackFar, modes);
+        // v2.1.30: where the look-ahead's time went (cycle counters, scaled
+        // to real time against the wall clock over the same stretch).
+        // v2.1.41: the speed lines were 30% of the bytes (one set per death);
+        // counters keep adding up and print at most once per 30 s of play.
+        static int lastProfTick = -100000;
+        if (g_tick - lastProfTick >= 7200 || g_tick < lastProfTick) {
+            lastProfTick = g_tick;
+            static auto wall0 = sim::Clock::now();
+            static unsigned long long cyc0 = prof::rd();
+            static bool first = true;
+            if (first) { first = false; prof::reset(); wall0 = sim::Clock::now(); cyc0 = prof::rd(); }
+            double wallNs = std::chrono::duration<double, std::nano>(sim::Clock::now() - wall0).count();
+            double perCyc = (prof::rd() - cyc0) > 0 ? wallNs / double(prof::rd() - cyc0) : 0.0;
+            std::string pr;
+            double sumUs = 0;
+            for (int i = 0; i < prof::kCats; ++i) {
+                double us = prof::cyc[i] * perCyc / 1000.0;
+                if (i < 5) sumUs += us;
+                pr += fmt::format(" {}={:.0f}us/{}={:.0f}ns;", prof::names[i], us, prof::cnt[i],
+                    prof::cnt[i] ? prof::cyc[i] * perCyc / prof::cnt[i] : 0.0);
+            }
+            plog::info("PIB profile (all look-ahead incl. debug graph and re-checks; input decisions alone took {} us):{} total counted {:.0f} us",
+                t.totalUs, pr, sumUs);
+            std::string ph;
+            unsigned long long all = 0;
+            for (auto v : prof::phaseSteps) all += v;
+            for (int i = 0; i < prof::kPhases; ++i)
+                if (prof::phaseSteps[i]) ph += fmt::format(" {} {} ({:.0f}%);", prof::phaseNames[i], prof::phaseSteps[i], all ? 100.0 * prof::phaseSteps[i] / all : 0.0);
+            plog::info("PIB steps by phase, input decisions only ({} in all):{}", all, ph);
+            plog::info("PIB log cost: {}", plog::takeStats());
+            plog::info("PIB rhythm veto: {} decisions with a known rhythm, {} left alone because the click lasts until your next one; ", t.spamDecisions, t.spamWouldHold);
+            plog::info("PIB death verdicts so far: yours {}, held {}, mod {}, beyond look-ahead {}, unknown {}", g_verdicts.yours, g_verdicts.held, g_verdicts.mod, g_verdicts.beyond, g_verdicts.unknown);
+            prof::reset();
+        }
         t = Tally{};
         t.lastLogTick = g_tick;
     }
@@ -336,11 +481,11 @@ namespace {
     // is not acted on (your timing wins).
     constexpr int kWaveMaxHold = 12;
     constexpr int kTrustedDoom = 28;
-    constexpr int kLongHold = 36;      // one-go rule: a single held input must last this many ticks
+    constexpr int kLongHold = 20;      // one-go rule: a single held input must last this many ticks
     constexpr int kLongGain = 16;      // ... and this many more than your own timing
     constexpr int kOneGoNear = 48;     // one-go rule: your input crashes within this many ticks
     constexpr int kSlackH = 24;        // wave slack search: ticks after the window
-    constexpr size_t kSlackCap = 40;   // wave slack search: different paths kept per tick
+    constexpr size_t kSlackCap = 96;   // wave slack search: different paths kept per tick
     constexpr long long kWaveSoftUs = 20000, kWaveHardUs = 30000; // wave look-ahead time limits
     constexpr int kDpHorizon = 30;   // exact search: ticks to live after the input
     constexpr size_t kDpCap = 16;
@@ -403,8 +548,81 @@ namespace {
 
 }
 
+// v2.1.59 (Nathan: a hazard moves out of the way after an orb click). Log-only:
+// with Verbose Log on, hazards that belong to a group (so a trigger can move
+// them) are watched, and every move is logged. This shows what moves, when and
+// where, before any rule is built on it.
+namespace {
+    struct Mover { GameObject* o; float x, y, sx, sy; int logs; bool everMoved = false; };
+    std::vector<Mover> g_movers;
+    GJBaseGameLayer* g_moversLayer = nullptr;
+    int g_moversCount = -1, g_moverLogs = 0, g_swingLogs = 0;
+}
+
 class $modify(PIBGameLayer, GJBaseGameLayer) {
     PlayerObject* playerFor(int idx) { return idx == 0 ? m_player1 : m_player2; }
+
+    void trackMovers() {
+        if (!verboseLog() || !m_objects || static_cast<GJBaseGameLayer*>(PlayLayer::get()) != this) return;
+        if (g_moversLayer != this || g_moversCount != static_cast<int>(m_objects->count())) {
+            g_movers.clear();
+            g_moversLayer = this;
+            g_moversCount = static_cast<int>(m_objects->count());
+            g_moverLogs = 0; g_swingLogs = 0;
+            int haz = 0;
+            for (auto* o : CCArrayExt<GameObject*>(m_objects)) {
+                if (!o) continue;
+                if (o->m_objectType != GameObjectType::Hazard && o->m_objectType != GameObjectType::AnimatedHazard) continue;
+                ++haz;
+                if (o->m_groupCount > 0 && o->m_groups) g_movers.push_back({o, o->getPositionX(), o->getPositionY(), o->getPositionX(), o->getPositionY(), 0});
+            }
+            plog::info("PIB hazards: {} in the level, {} belong to a group (a trigger may move them)", haz, g_movers.size());
+            return;
+        }
+        if (g_movers.empty() || !m_player1) return;
+        float px = m_player1->getPositionX();
+        // v2.1.61 (log-only): every tick, the 3 closest grouped hazards that have ever
+        // moved 1.5+ units and are within 150 units of you. Lets Claude fit the swing
+        // (period, phase, amplitude) of a hazard like 1734 offline. Max 6000 lines.
+        if (g_swingLogs < 6000) {
+            struct Near { float d; GameObject* o; float x, y; };
+            Near best[3]; int nb = 0;
+            for (auto& m : g_movers) {
+                auto pos = m.o->getPosition();
+                if (std::fabs(pos.x - m.sx) + std::fabs(pos.y - m.sy) > 8.f) m.everMoved = true;
+                if (!m.everMoved) continue;
+                float d = std::fabs(pos.x - px) + std::fabs(pos.y - m_player1->getPositionY());
+                if (d > 150.f) continue;
+                Near n{d, m.o, pos.x, pos.y};
+                int i = nb < 3 ? nb++ : 3;
+                if (i == 3) { if (d >= best[2].d) continue; i = 2; }
+                best[i] = n;
+                while (i > 0 && best[i].d < best[i - 1].d) { std::swap(best[i], best[i - 1]); --i; }
+            }
+            if (nb > 0) {
+                ++g_swingLogs;
+                std::string line;
+                for (int i = 0; i < nb; ++i)
+                    line += fmt::format(" {}:{:.1f},{:.1f},r{:.1f}", best[i].o->m_objectID, best[i].x, best[i].y, best[i].o->getRotation());
+                plog::info("PIB swing t{} px{:.0f},{:.0f}{}", g_tick, px, m_player1->getPositionY(), line);
+            }
+        }
+        if ((g_tick & 3) != 0) return;
+        for (auto& m : g_movers) {
+            auto pos = m.o->getPosition();
+            // v2.1.60: the first log (23.37.13) filled its 600 lines with 0.5-3 unit
+            // decorative bobbing at the start of the level. Now only moves that took
+            // the hazard 6+ units from where it started, at most 8 lines per hazard.
+            if (std::fabs(pos.x - m.x) + std::fabs(pos.y - m.y) <= 1.5f) continue;
+            if (std::fabs(pos.x - m.sx) + std::fabs(pos.y - m.sy) > 6.f && m.logs < 8 &&
+                std::fabs(pos.x - px) < 700.f && g_moverLogs < 600) {
+                ++g_moverLogs; ++m.logs;
+                plog::info("PIB moved: hazard {} (group {}) from {:.1f},{:.1f} to {:.1f},{:.1f} (started at {:.1f},{:.1f}) at tick {}; you are at x {:.0f}",
+                    m.o->m_objectID, m.o->m_groups ? static_cast<int>((*m.o->m_groups)[0]) : -1, m.x, m.y, pos.x, pos.y, m.sx, m.sy, g_tick, px);
+            }
+            m.x = pos.x; m.y = pos.y;
+        }
+    }
 
     // In dual mode without 2-player, one button moves both players. The mod
     // stays out of that case.
@@ -483,6 +701,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         b.recheck = true;
         b.target = target;
         b.left = left;
+        b.leftStart = left;
         b.cubeRule = true;
     }
 
@@ -532,7 +751,9 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         auto started = sim::Clock::now();
         sim::timedOut = false;
         sim::steps = 0;
+        prof::inDecision = true;
         decideInner(idx, p, target);
+        prof::inDecision = false;
         auto& t = g_tally;
         auto us = std::chrono::duration_cast<std::chrono::microseconds>(sim::Clock::now() - started).count();
         auto& b = g_buf[idx];
@@ -597,10 +818,11 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     void decideCube(int idx, PlayerObject* p) {
         auto& b = g_buf[idx];
         int window = windowTicks();
-        sim::startClock(kDecideSoftUs, kDecideHardUs);
+        sim::startClock(kCubeSoftUs, kCubeHardUs);
         look::Engine e(this, p, b.gdHeld, window, horizonFor(p));
         if (!e.ok) return send(idx, true);
         bool tap = !b.realHeld;
+        int fire0 = -1;   // v2.1.55: does a press right now fire an orb?
         int maxD = std::min(window, e.baseEnd);
         // Green first (does something and you can be saved), then yellow (does
         // nothing at all), then your own timing.
@@ -619,6 +841,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             // A held press that runs into an orb fires it there; clicks
             // after your press only count from then on.
             int fire = tap ? -1 : e.orbFireTick(d, window);
+            if (d == 0) fire0 = fire;
             Res r = e.savable(d, true, tap, fire >= 0 ? fire : INT_MIN);
             if (fire >= 0 && d == 0 && debugGraph() && orbs.empty()) orbs = fmt::format("an orb {} ticks ahead, held into", fire);
             if (r == Res::Yes) {
@@ -660,6 +883,13 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                     note(fmt::format("{} press sent now (look-ahead ran out of time, {} us)", modeName(p), sim::elapsedUs()));
                     return send(idx, true);
                 }
+                // v2.1.55 (3-0 vote): a click that fires an orb right now is never
+                // blind-held; delaying it even a few ticks misses the orb (the
+                // yellow orb in Slaughterhouse: 20 deaths with the click pending).
+                if (fire0 >= 0) {
+                    note(fmt::format("{} press sent now: it fires an orb and the look-ahead ran out of time at +{}, so it is not held blind", modeName(p), d));
+                    return send(idx, true);
+                }
                 note(fmt::format("{} press held, re-checking every tick (look-ahead ran out of time at +{})", modeName(p), d));
                 return startRecheck(idx, true, window);
             }
@@ -679,7 +909,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     void recheck(int idx, PlayerObject* p) {
         auto& b = g_buf[idx];
         if (--b.left <= 0) {
-            note(fmt::format("{} press sent: window ended", modeName(p)));
+            note(fmt::format("{} press sent: window ended after holding {} ticks (blind hold)", modeName(p), b.leftStart));
             return send(idx, b.target);
         }
         long long left = kFrameUs - g_frameUsedUs;
@@ -697,7 +927,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         g_frameUsedUs += sim::elapsedUs();
         if (r == Res::Unknown) ++g_tally.recheckUnknown;
         if (r == Res::Yes) {
-            note(fmt::format("{} press sent: you can be saved now", modeName(p)));
+            note(fmt::format("{} press sent: you can be saved now, after holding {} of {} ticks", modeName(p), b.leftStart - b.left, b.leftStart));
             send(idx, b.target);
         }
     }
@@ -719,6 +949,96 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         if (!e.ok) return send(idx, target);
 
         int room0 = e.room(0, target);
+        // v2.1.37: optional detailed record of this wave decision for offline
+        // analysis (Settings > Verbose Log). The look-ahead run for it is
+        // extra, so it only happens when the setting is on.
+        // v2.1.51 rhythm veto (Nathan: the mod "fights" him in spam entry,
+        // slow up/down and curves; 3-0 vote after replaying ~1700 logged
+        // holds from 12 logs). A click that would last until your usual next
+        // click anyway (by 8 ticks) is never held: usual = median of your last 3 gaps
+        // when they are fairly even (longest <= 3x shortest + 2), or the
+        // average of 2 gaps that are both <= 30 ticks and within 40% of each
+        // other (a spam starting). +3 ticks of margin. Holds that save you
+        // (sending now would crash before that click) still happen. Replay:
+        // 18 of ~770 needed holds lost, ~400 unneeded holds dropped; older
+        // logs: 3 of 202 lost. Settings > Spam Rules off = old rules.
+        {
+            static std::vector<int> inTicks;
+            if (!inTicks.empty() && g_tick < inTicks.back()) inTicks.clear();
+            inTicks.push_back(g_tick);
+            while (inTicks.size() > 4) inTicks.erase(inTicks.begin());
+            int usual = -1;
+            if (inTicks.size() == 4) {
+                int g0 = inTicks[1] - inTicks[0], g1 = inTicks[2] - inTicks[1], g2 = inTicks[3] - inTicks[2];
+                int lo = std::min({g0, g1, g2}), hi = std::max({g0, g1, g2});
+                if (lo > 0 && hi <= 3 * lo + 2) usual = std::max(std::min(g0, g1), std::min(std::max(g0, g1), g2));
+            }
+            if (usual < 0 && inTicks.size() >= 3) {
+                int g1 = inTicks[inTicks.size() - 2] - inTicks[inTicks.size() - 3];
+                int g2 = inTicks[inTicks.size() - 1] - inTicks[inTicks.size() - 2];
+                int hi = std::max(g1, g2), lo = std::min(g1, g2);
+                if (lo > 0 && hi <= 30 && hi - lo <= hi * 4 / 10) usual = (g1 + g2) / 2;
+            }
+            if (wave && spamRules() && usual > 0 && room0 >= 0 && room0 != kSurvived) {
+                ++g_tally.spamDecisions;
+                if (room0 >= usual + 8) {
+                    ++g_tally.spamWouldHold;
+                    note(fmt::format("wave {} sent now: your usual gap is {} ticks and this click lasts {}, so your rhythm stays yours",
+                        what, usual, room0));
+                    if (verboseLog() && !sim::overBudget()) {
+                        // v2.1.54: vetoed decisions get a record too, so a replay can
+                        // count what a hold would have done.
+                        std::string rooms; std::vector<int> ri;
+                        int Wv = std::min(fullWindow, e.baseEnd);
+                        for (int d = 0; d <= Wv && d < 64; ++d) {
+                            int r = e.room(d, target);
+                            ri.push_back(r < 0 ? 0 : r);
+                            rooms += r < 0 ? "?" : r == kSurvived ? "S" : fmt::format("{}", r);
+                            rooms += ' ';
+                            if (sim::overBudget()) break;
+                        }
+                        g_decRooms = ri; g_decReach.clear();
+                        plog::info("PIB V(veto): tick {} {} at {:.1f},{:.1f} usual {} window {} baseEnd {} room[d]= {}",
+                            g_tick, what, p->getPositionX(), p->getPositionY(), usual, fullWindow, e.baseEnd, rooms);
+                    }
+                    return send(idx, target);
+                }
+            }
+        }
+        // v2.1.41: the verbose line reuses the dead-end search the decision
+        // runs anyway (v2.1.40's log showed the separate search cost 10 ms a
+        // line); it is written when this function returns.
+        struct VLog {
+            std::string head;
+            std::vector<Res> rc;
+            std::vector<int> roomsI;
+            bool on = false;
+            ~VLog() {
+                if (!on) return;
+                std::string reachs;
+                for (auto r : rc) reachs += r == Res::Yes ? 'Y' : r == Res::No ? 'N' : '?';
+                g_decRooms = roomsI; g_decReach = reachs;
+                plog::info("{}| reach[d]= {}", head, reachs.empty() ? "-" : reachs);
+            }
+        } vlog;
+        if (wave && verboseLog() && !sim::overBudget()) {
+            auto vT0 = std::chrono::steady_clock::now();
+            int Wv = std::min(fullWindow, e.baseEnd);
+            std::string rooms;
+            for (int d = 0; d <= Wv && d < 64; ++d) {
+                int r = e.room(d, target);
+                vlog.roomsI.push_back(r < 0 ? 0 : r);
+                rooms += r < 0 ? "?" : r == kSurvived ? "S" : fmt::format("{}", r);
+                rooms += ' ';
+                if (sim::overBudget()) break;
+            }
+            vlog.head = fmt::format("PIB V: tick {} {} at {:.1f},{:.1f} yvel {:.2f} speed {:.2f} size {:.2f} held {} window {} baseEnd {} room[d]= {}",
+                g_tick, target ? "press" : "release", p->getPositionX(), p->getPositionY(), p->m_yVelocity, p->m_playerSpeed,
+                p->m_vehicleSize, b.gdHeld, fullWindow, e.baseEnd, rooms);
+            vlog.on = true;
+            plog::addExtra(static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - vT0).count()));
+            sim::startClock(kWaveSoftUs, kWaveHardUs);
+        }
         // The wave rules below don't use the heuristic follow-up search for
         // "now" (it can eat most of the time budget before the scan starts,
         // v2.1.25): survive-on-its-own is all they need.
@@ -741,9 +1061,24 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 int deadAt = -1;
                 int W = std::min(fullWindow, e.baseEnd);
                 if (room0 != kSurvived && e.reach(target, W, kReachH, kReachCap, true, rc, &deadAt) && !rc.empty()) {
+                    if (vlog.on) vlog.rc = rc;
                     if (rc[0] == Res::No) {
                         int at = -1;
                         for (int d = 1; d < static_cast<int>(rc.size()); ++d) if (rc[d] == Res::Yes) { at = d; break; }
+                        // v2.1.39 (Nathan: held to a "safe" tick and died):
+                        // the first tick with a way through can still die
+                        // one tick later unless the next click is perfect
+                        // (room 1 at 2454 vs 19 one tick on). Among the
+                        // ticks with a way through, take the one that
+                        // lasts longest on its own; the earliest on ties.
+                        if (at > 0) {
+                            int bestR = e.room(at, target);
+                            for (int d = at + 1; d < static_cast<int>(rc.size()) && !sim::overBudget(); ++d) {
+                                if (rc[d] != Res::Yes) continue;
+                                int r = e.room(d, target);
+                                if (r >= 0 && bestR != kSurvived && (r == kSurvived || r > bestR + 2)) { bestR = r; at = d; }
+                            }
+                        }
                         if (at > 0) {
                             ++g_tally.reachHeld;
                             note(fmt::format("wave {} held {} tick(s): from now every way on dies within {} ticks; from then on there's a way through",
@@ -950,6 +1285,27 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         hold(idx, target, pick, false);
     }
 
+    // ---- the hidden player changes nothing in the level ------------------------
+    // v2.1.33 (Nathan: the look-ahead player clicked toggle orbs when you
+    // jumped). A toggle or spawn orb runs its group action from the
+    // player's touch, and the hidden player touches it too. While the
+    // hidden player is being stepped or pressed (sim::hiddenBusy), every
+    // group toggle, group spawn and touch-trigger raised is its own: drop
+    // them. Your own click is sent outside those moments, so your orbs
+    // work (v2.1.33 dropped them too: it filtered on the engine being alive).
+    void toggleGroupTriggered(int group, bool activate, std::vector<int> const& remapKeys, int triggerID, int controlID) {
+        if (sim::hiddenBusy > 0) return;
+        GJBaseGameLayer::toggleGroupTriggered(group, activate, remapKeys, triggerID, controlID);
+    }
+    void spawnGroup(int group, bool ordered, double delay, std::vector<int> const& remapKeys, int triggerID, int controlID) {
+        if (sim::hiddenBusy > 0) return;
+        GJBaseGameLayer::spawnGroup(group, ordered, delay, remapKeys, triggerID, controlID);
+    }
+    void playerTouchedTrigger(PlayerObject* player, EffectGameObject* object) {
+        if (sim::hiddenBusy > 0) return;
+        GJBaseGameLayer::playerTouchedTrigger(player, object);
+    }
+
     // ---- the hidden player only touches what we can simulate ------------------
     void collisionCheckObjects(PlayerObject* player, std::vector<GameObject*>* objects, int count, float dt) {
         if (!sim::running || player != sim::player || !objects) {
@@ -980,14 +1336,18 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         syncLayer();
         ++g_tick;
+        trackMovers();
         if (g_doomUntil >= 0 && g_tick >= g_doomUntil) {
             if (g_doomLayer == this) ++g_tally.doomedSurvived;
             g_doomUntil = -1;
         }
         g_inOurCmd = true;
-        if (debugGraph() && g_settingsLogged != this) {
+        if (g_settingsLogged != this) {
             g_settingsLogged = this;
-            log::info("PIB setting: Click Between Steps {}, click on steps {}",
+            // v2.1.54: always stamps the version and the level, so a log says what produced it.
+            plog::info("PIB version {}; level \"{}\"; debug graph {}, verbose log {}", Mod::get()->getVersion().toVString(),
+                m_level ? std::string(m_level->m_levelName) : std::string("?"), debugGraph() ? "on" : "off", verboseLog() ? "on" : "off");
+            plog::info("PIB setting: Click Between Steps {}, click on steps {}",
                 m_clickBetweenSteps ? "on" : "off", m_clickOnSteps ? "on" : "off");
         }
         if (g_in.active) {
@@ -1036,29 +1396,31 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         auto& in = g_in;
         in.active = false;
         ++g_inLogged;
-        std::string real, hid, upd;
+        std::vector<std::string> real, hid, upd;
         for (size_t i = 1; i < in.real.size(); ++i)
-            real += fmt::format(" ({:.2f},{:.2f})", in.real[i].x - in.real[i - 1].x, in.real[i].y - in.real[i - 1].y);
+            real.push_back(fmt::format("({:.2f},{:.2f})", in.real[i].x - in.real[i - 1].x, in.real[i].y - in.real[i - 1].y));
         for (size_t i = 1; i < in.hid.size() && i < in.real.size(); ++i)
-            hid += fmt::format(" ({:.2f},{:.2f})", in.hid[i].x - in.hid[i - 1].x, in.hid[i].y - in.hid[i - 1].y);
-        for (auto const& u : in.upd) upd += " [" + u + "]";
+            hid.push_back(fmt::format("({:.2f},{:.2f})", in.hid[i].x - in.hid[i - 1].x, in.hid[i].y - in.hid[i - 1].y));
+        for (auto const& u : in.upd) upd.push_back(u);
+        bool same = real == hid;
         std::string start = in.hid.empty() ? "none" :
             fmt::format("{:.2f},{:.2f} vs yours {:.2f},{:.2f}", in.hid[0].x, in.hid[0].y, in.real[0].x, in.real[0].y);
         std::string applied = in.appliedTick < 0 ? "not seen" : fmt::format(
             "{} tick(s) after sending, at step {}, {}, between steps {}, at {:.2f},{:.2f}",
             in.appliedTick - in.sentTick, in.appliedStep, in.appliedInTick ? "inside the tick" : "outside a tick",
             in.appliedBetween, in.appliedPos.x, in.appliedPos.y);
-        log::info("PIB input: {} sent {} at tick {} step {}; queued {} (step {}, time {:.5f}, layer time {:.5f}, between steps {}); "
-            "applied {}; your moves per tick:{}; hidden moves:{}; hidden start {}; player updates per tick:{}",
+        plog::info("PIB input: {} sent {} at tick {} step {}; queued {} (step {}, time {:.5f}, layer time {:.5f}, between steps {}); "
+            "applied {}; moves per tick (yours{}):{}{}; hidden start {}; player updates per tick:{}",
             in.press ? "press" : "release", in.fromTick ? "during a tick" : "between frames", in.sentTick, in.sentStep,
-            in.queued ? "yes" : "no", in.qStep, in.qTs, in.layerTs, in.between, applied, real, hid, start, upd);
+            in.queued ? "yes" : "no", in.qStep, in.qTs, in.layerTs, in.between, applied, same ? " = hidden" : "", rle(real),
+            same ? std::string() : "; hidden moves:" + rle(hid), start, rle(upd));
     }
 
     // ---- debug log self-check ------------------------------------------------------
     void predictionCheck(PlayerObject* p) {
         auto& pr = g_pred;
         auto& st = g_stats;
-        constexpr int kTrack = 10;
+        constexpr int kTrack = 60; // v2.1.46: followed for 60 ticks (was 10) so a death can be compared with the path predicted at your last input
         if (pr.layer == this && pr.serial == g_inputSerial) {
             if (pr.done) return;
             int rel = g_tick - pr.start;
@@ -1071,7 +1433,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 else any = true;
             }
             if (!pr.reported && pr.firstOff[0] >= 0 && pr.firstOff[0] < 1000) {
-                log::warn("PIB check: the hidden player's path left yours {} ticks after your last input "
+                plog::warn("PIB check: the hidden player's path left yours {} ticks after your last input "
                     "(you at {:.2f},{:.2f}, it at {:.2f},{:.2f})", pr.firstOff[0], real.x, real.y,
                     pr.pos[0][pr.firstOff[0]].x, pr.pos[0][pr.firstOff[0]].y);
                 pr.reported = true;
@@ -1079,7 +1441,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             if (pr.death != INT_MAX && rel == pr.death + 1 && (pr.firstOff[0] < 0 || pr.firstOff[0] == 1000)
                 && !p->m_isDead) {
                 ++st.falseDeaths;
-                log::warn("PIB check: the hidden player crashed {} ticks after your last input{}, but you're still alive",
+                plog::warn("PIB check: the hidden player crashed {} ticks after your last input{}, but you're still alive",
                     pr.death, pr.killer);
             }
             if (rel >= kTrack || !any) {
@@ -1131,7 +1493,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         st.lastLog = g_tick;
         std::string steps;
         for (auto const& [k, n] : st.steps) steps += fmt::format(" [{}: {}]", k, n);
-        log::info("PIB stats: {} predictions; matched 10 ticks: as-is {}, without reloading {}, old re-press {}; "
+        plog::info("PIB stats: {} predictions; matched 10 ticks: as-is {}, without reloading {}, old re-press {}; "
             "off on the first tick: {}, {}, {}; node position differs from physics position {}/{}; "
             "player updates per tick:{}; hidden player wall/block deaths: {}; hidden crashes you lived through: {}",
             st.predictions, st.matched[0], st.matched[1], st.matched[2],
@@ -1490,8 +1852,16 @@ class $modify(PIBPlayLayer, PlayLayer) {
         PlayLayer::destroyPlayer(player, object);
         if (debugGraph() && !sim::running && player == m_player1 && !wasDead && player->m_isDead && g_realDeathLogs++ < 300) {
             auto pos = player->getPosition();
-            log::info("PIB real death: object {} type {} at {:.0f},{:.0f} ({})", object ? object->m_objectID : -1,
-                object ? static_cast<int>(object->m_objectType) : -1, pos.x, pos.y, modeName(player));
+            // v2.1.47: where the killer is now against where the level put it
+            // (a moved or rotated hazard is one the look-ahead can't foresee).
+            std::string obj;
+            if (object) {
+                auto op = object->getPosition();
+                obj = fmt::format(" [killer now at {:.1f},{:.1f}, placed at {:.1f},{:.1f}, rotation {:.0f}, groups {}]", op.x, op.y,
+                    object->m_startPosition.x, object->m_startPosition.y, object->getRotation(), static_cast<int>(object->m_groupCount));
+            }
+            plog::urgent("PIB real death: object {} type {} at {:.0f},{:.0f} ({}) -> {}{}", object ? object->m_objectID : -1,
+                object ? static_cast<int>(object->m_objectType) : -1, pos.x, pos.y, modeName(player), verdictNow() + predNote(this), obj);
         }
     }
 
@@ -1499,11 +1869,13 @@ class $modify(PIBPlayLayer, PlayLayer) {
         if (g_doomUntil >= 0) { ++g_tally.doomedDied; g_doomUntil = -1; }
         flushTally(true);
         clearState();
+        g_decNote.clear(); g_decRooms.clear(); g_decReach.clear();
         PlayLayer::resetLevel();
         g_resetTick = g_tick;
     }
 
     void onQuit() {
+        g_movers.clear(); g_moversLayer = nullptr; g_moversCount = -1;
         flushTally(true);
         resetAll();
         PlayLayer::onQuit();
