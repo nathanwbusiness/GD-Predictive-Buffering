@@ -5,7 +5,7 @@
 	},
 	"id": "nathan.predictive-input-buffer",
 	"name": "Predictive Input Buffering",
-	"version": "v2.1.64",
+	"version": "v2.1.65",
 	"developer": "Nathan",
 	"description": "You stay in control: the mod only steps in when an input would get you killed or was clearly early.",
 	"tags": [
@@ -51,12 +51,6 @@
 			"type": "bool",
 			"name": "Rhythm Veto (wave)",
 			"description": "In wave, when your clicks have a steady rhythm (or are starting one), the mod leaves a click alone if it would last until your usual next click anyway, so a hold never shifts your rhythm. It still holds a click that would crash before that. Turn off for the old rules everywhere.",
-			"default": true
-		},
-		"moving-hazards": {
-			"type": "bool",
-			"name": "Moving Hazards",
-			"description": "Hazards that move as you pass (swinging saws) are remembered from your earlier tries and tested where they will be, not where they are now. Turn off to go back to the frozen look-ahead.",
 			"default": true
 		},
 		"verbose-log": {

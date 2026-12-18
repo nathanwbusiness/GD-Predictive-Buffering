@@ -45,7 +45,6 @@
 #include <Geode/modify/EnhancedGameObject.hpp>
 #include <Geode/modify/RingObject.hpp>
 
-#include <algorithm>
 #include <cmath>
 #include <map>
 
@@ -74,7 +73,6 @@ namespace {
     bool enabled()    { return setting<bool>("enabled"); }
     bool debugGraph() { return setting<bool>("debug-graph"); }
     bool verboseLog() { return setting<bool>("verbose-log"); }
-    bool movingHazards() { return setting<bool>("moving-hazards"); }
     bool spamRules() { return setting<bool>("spam-rules"); }
 
     // The buffer window is set in physics ticks (GD's fixed 240 per second
@@ -559,54 +557,15 @@ namespace {
     std::vector<Mover> g_movers;
     GJBaseGameLayer* g_moversLayer = nullptr;
     int g_moversCount = -1, g_moverLogs = 0, g_swingLogs = 0;
-
-    // v2.1.63 (Nathan: the saw above the yellow orb swings, so the frozen
-    // look-ahead showed red where a later click lives). Hazards like it move
-    // as a function of YOUR x (log 15.16.06: 1734 at 18 passes of x 3446-3585
-    // differed by 0.03 units at the same player x). So each real tick we record
-    // where such a hazard is for the player's current x; in the look-ahead the
-    // hidden player is tested against the hazard where it was at the hidden
-    // player's x. A hazard whose recording ever disagrees with itself is dropped.
-    struct Track {
-        GameObject* o = nullptr;
-        std::map<int, std::pair<float, float>> at;  // floor(player x) -> hazard x,y
-        int lo = 0, hi = 0, conflicts = 0;
-        bool bad = false;
-    };
-    std::vector<Track> g_tracks;
-    int g_trackOverrides = 0;
-
-    Track* trackFor(GameObject* o) {
-        for (auto& t : g_tracks) if (t.o == o) return &t;
-        if (g_tracks.size() >= 48) return nullptr;
-        g_tracks.emplace_back();
-        g_tracks.back().o = o;
-        return &g_tracks.back();
-    }
-
-    bool predicted(Track const& t, float hx, float& ox, float& oy) {
-        if (t.bad || t.at.empty() || hx < t.lo || hx > t.hi + 1) return false;
-        int k = static_cast<int>(std::floor(hx));
-        auto a = t.at.find(k);
-        if (a == t.at.end()) return false;
-        float f = hx - static_cast<float>(k);
-        auto b = t.at.find(k + 1);
-        if (b != t.at.end() && f > 0.f) {
-            ox = a->second.first + (b->second.first - a->second.first) * f;
-            oy = a->second.second + (b->second.second - a->second.second) * f;
-        } else { ox = a->second.first; oy = a->second.second; }
-        return true;
-    }
 }
 
 class $modify(PIBGameLayer, GJBaseGameLayer) {
     PlayerObject* playerFor(int idx) { return idx == 0 ? m_player1 : m_player2; }
 
     void trackMovers() {
-        bool verbose = verboseLog();
-        if ((!verbose && !movingHazards()) || !m_objects || static_cast<GJBaseGameLayer*>(PlayLayer::get()) != this) return;
+        if (!verboseLog() || !m_objects || static_cast<GJBaseGameLayer*>(PlayLayer::get()) != this) return;
         if (g_moversLayer != this || g_moversCount != static_cast<int>(m_objects->count())) {
-            g_movers.clear(); g_tracks.clear();
+            g_movers.clear();
             g_moversLayer = this;
             g_moversCount = static_cast<int>(m_objects->count());
             g_moverLogs = 0; g_swingLogs = 0;
@@ -617,45 +576,22 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 ++haz;
                 if (o->m_groupCount > 0 && o->m_groups) g_movers.push_back({o, o->getPositionX(), o->getPositionY(), o->getPositionX(), o->getPositionY(), 0});
             }
-            std::sort(g_movers.begin(), g_movers.end(), [](Mover const& a, Mover const& b) { return a.sx < b.sx; });
-            if (verbose) plog::info("PIB hazards: {} in the level, {} belong to a group (a trigger may move them)", haz, g_movers.size());
+            plog::info("PIB hazards: {} in the level, {} belong to a group (a trigger may move them)", haz, g_movers.size());
             return;
         }
         if (g_movers.empty() || !m_player1) return;
         float px = m_player1->getPositionX();
-        float py = m_player1->getPositionY();
-        // Record where moving hazards near you are for this x (every tick).
-        if (movingHazards() && !m_player1->m_isDead) {
-            auto first = std::lower_bound(g_movers.begin(), g_movers.end(), px - 900.f, [](Mover const& m, float v) { return m.sx < v; });
-            for (auto it = first; it != g_movers.end() && it->sx <= px + 900.f; ++it) {
-                auto pos = it->o->getPosition();
-                if (std::fabs(pos.x - it->sx) + std::fabs(pos.y - it->sy) > 8.f) it->everMoved = true;
-                if (!it->everMoved || std::fabs(pos.x - px) + std::fabs(pos.y - py) > 150.f) continue;
-                auto* t = trackFor(it->o);
-                if (!t || t->bad) continue;
-                int k = static_cast<int>(std::floor(px));
-                auto f = t->at.find(k);
-                if (f == t->at.end()) {
-                    t->at[k] = {pos.x, pos.y};
-                    if (t->at.size() == 1) t->lo = t->hi = k; else { t->lo = std::min(t->lo, k); t->hi = std::max(t->hi, k); }
-                } else if (std::fabs(f->second.first - pos.x) + std::fabs(f->second.second - pos.y) > 0.8f) {
-                    if (++t->conflicts >= 3) {
-                        t->bad = true;
-                        if (verbose) plog::info("PIB moving hazard {} is not the same on every pass; not predicted", it->o->m_objectID);
-                    }
-                }
-            }
-        }
-        if (!verbose) return;
         // v2.1.61 (log-only): every tick, the 3 closest grouped hazards that have ever
-        // moved 8+ units and are within 150 units of you.
+        // moved 1.5+ units and are within 150 units of you. Lets Claude fit the swing
+        // (period, phase, amplitude) of a hazard like 1734 offline. Max 6000 lines.
         if (g_swingLogs < 6000) {
             struct Near { float d; GameObject* o; float x, y; };
             Near best[3]; int nb = 0;
             for (auto& m : g_movers) {
-                if (!m.everMoved) continue;
                 auto pos = m.o->getPosition();
-                float d = std::fabs(pos.x - px) + std::fabs(pos.y - py);
+                if (std::fabs(pos.x - m.sx) + std::fabs(pos.y - m.sy) > 8.f) m.everMoved = true;
+                if (!m.everMoved) continue;
+                float d = std::fabs(pos.x - px) + std::fabs(pos.y - m_player1->getPositionY());
                 if (d > 150.f) continue;
                 Near n{d, m.o, pos.x, pos.y};
                 int i = nb < 3 ? nb++ : 3;
@@ -668,7 +604,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 std::string line;
                 for (int i = 0; i < nb; ++i)
                     line += fmt::format(" {}:{:.1f},{:.1f},r{:.1f}", best[i].o->m_objectID, best[i].x, best[i].y, best[i].o->getRotation());
-                plog::info("PIB swing t{} px{:.0f},{:.0f}{}", g_tick, px, py, line);
+                plog::info("PIB swing t{} px{:.0f},{:.0f}{}", g_tick, px, m_player1->getPositionY(), line);
             }
         }
         if ((g_tick & 3) != 0) return;
@@ -1393,35 +1329,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 case sim::Kind::Ignore: break;
             }
         }
-        // v2.1.63: moving hazards are tested where they are at the hidden player's x.
-        // v2.1.64: written straight into the object's position (setPosition in
-        // v2.1.63 also moves every child sprite and cost ~2.7 us per look-ahead
-        // step, 2.4x a whole step). From GeometryDash.exe: m_positionX/Y are what
-        // getRealPosition and the rect / oriented box are built from, and the
-        // two dirty flags make them rebuild.
-        struct Moved { GameObject* o; double x, y; };
-        static std::vector<Moved> moved;
-        moved.clear();
-        if (!g_tracks.empty() && g_moversLayer == this) {
-            float hx = player->getPositionX(), hy = player->getPositionY();
-            for (auto& t : g_tracks) {
-                float ox, oy;
-                if (!t.o || !predicted(t, hx - 1.f, ox, oy)) continue;
-                double cx = t.o->m_positionX, cy = t.o->m_positionY;
-                if (std::fabs(cx - ox) + std::fabs(cy - oy) < 0.05) continue;
-                moved.push_back({t.o, cx, cy});
-                t.o->m_positionX = ox; t.o->m_positionY = oy;
-                t.o->m_isObjectRectDirty = true; t.o->m_isOrientedBoxDirty = true;
-                if (std::fabs(ox - hx) + std::fabs(oy - hy) < 120.f && std::find(keep.begin(), keep.end(), t.o) == keep.end())
-                    keep.push_back(t.o);
-                ++g_trackOverrides;
-            }
-        }
         GJBaseGameLayer::collisionCheckObjects(player, &keep, static_cast<int>(keep.size()), dt);
-        for (auto it = moved.rbegin(); it != moved.rend(); ++it) {
-            it->o->m_positionX = it->x; it->o->m_positionY = it->y;
-            it->o->m_isObjectRectDirty = true; it->o->m_isOrientedBoxDirty = true;
-        }
     }
 
     // ---- once per physics tick -----------------------------------------------------
@@ -1967,7 +1875,7 @@ class $modify(PIBPlayLayer, PlayLayer) {
     }
 
     void onQuit() {
-        g_movers.clear(); g_tracks.clear(); g_moversLayer = nullptr; g_moversCount = -1;
+        g_movers.clear(); g_moversLayer = nullptr; g_moversCount = -1;
         flushTally(true);
         resetAll();
         PlayLayer::onQuit();
