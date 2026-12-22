@@ -50,6 +50,7 @@
 #include <Geode/modify/EnhancedGameObject.hpp>
 #include <Geode/modify/RingObject.hpp>
 
+#include <bit>
 #include <cmath>
 #include <map>
 
@@ -192,6 +193,9 @@ namespace {
     // guessing when the next one comes.
     struct Clicks {
         std::vector<int> t;
+        unsigned held = 0; // one bit per wave input, newest first: did it have to wait? Kept over deaths.
+        void addHeld(bool h) { held = held << 1 | (h ? 1u : 0u); }
+        bool oftenEarly() const { return std::popcount(held & 63u) >= 2; } // 2 of the last 6
         void add(int tick) {
             if (!t.empty() && tick < t.back()) t.clear();
             t.push_back(tick);
@@ -512,10 +516,12 @@ namespace {
     constexpr int kEdgeNear = 60;      // rule 2 only looks at crashes this close
     constexpr int kEdgeJump = 10;      // a crash moving this much further in one tick is an edge
     constexpr int kEdgeRoom = 20;      // past the edge you must last this long
+    constexpr int kEdgeRoomSoon = 10;  // the same when you're about to crash: 19 ticks beat none
     constexpr int kSoonCrash = 24;     // "soon": crash within this, or before your usual next click
-    constexpr int kEdgeHold = 12, kEdgeHoldFar = 8;   // longest wait, crash soon / further off
+    constexpr int kEdgeHoldFar = 8, kEdgeHoldEarly = 12; // longest wait when the crash is further off, normally / for early clickers
     constexpr int kEdgeGain = 12, kEdgeGainFar = 24;  // ticks a move must win
-    constexpr int kRhythmSpare = 8;    // your click lasts this much past your usual next one: leave it
+    constexpr int kRhythmSpare = 8, kRhythmSpareEarly = 20; // your click lasts this much past your usual next one: leave it
+    constexpr int kSpamGap = 30;       // clicks closer together than this are spam: no extra reach
     constexpr long long kWaveSoftUs = 20000, kWaveHardUs = 30000; // wave look-ahead time limits
     constexpr int kDpHorizon = 30;   // exact search: ticks to live after the input
     constexpr size_t kDpCap = 16;    // exact search: different paths kept per tick
@@ -1020,9 +1026,26 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         if (c0 < 0) return done(0, WaveUnsure, "the look-ahead ran out of time");
         int const W = std::min({window, e.baseEnd, kWaveMostHold});
 
+        // The first tick up to `most` where the crash jumps further away.
+        auto edge = [&](int most, int gain, int least) {
+            for (int d = 1; d <= most; ++d) {
+                int a = room(d - 1), c = room(d);
+                if (a < 0 || c < 0 || a == kSurvived) return -1;
+                if (c == kSurvived || (c >= a + kEdgeJump && c >= room0 + gain && c >= least)) return d;
+            }
+            return -1;
+        };
+        auto const edgeText = fmt::format("it runs into an edge in {} ticks, from then on it gets past it", room0);
+
         // 1. Hardly any next click would save you: wait for the first tick
         //    that leaves enough of them, or the one that leaves the most.
         if (c0 < kNextEnough) {
+            // v2.2.1: an opening ahead comes first. In fast zigzags (Nathan,
+            // Denouement) a tick or two of waiting already gives the next
+            // click a few more ticks to land on, all of them dead ends, and
+            // the way through is an edge 10 ticks later.
+            int const d = edge(W, kEdgeGain, kEdgeRoom);
+            if (d > 0) return done(d, WaveEdge, edgeText);
             int best = 0;
             for (int d = 1; d <= W; ++d) {
                 int c = count(d);
@@ -1047,19 +1070,16 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         //    creeps, and there waiting buys nothing: that was what dragged
         //    spam clicks to the far wall. Not when you have a rhythm and this
         //    click lasts past your next one anyway.
-        if (room0 <= kEdgeNear && (usual == 0 || room0 < usual + kRhythmSpare)) {
+        //    Someone whose last clicks needed holding is clicking early, so
+        //    for them it reaches a bit further (v2.2.1).
+        bool const early = g_clicks.oftenEarly();
+        int const spare = early && usual >= kSpamGap ? kRhythmSpareEarly : kRhythmSpare;
+        if (room0 <= kEdgeNear && (usual == 0 || room0 < usual + spare)) {
             // The sooner the crash, the more a move is worth.
             bool const soon = room0 < std::max(usual, kSoonCrash);
-            int const most = std::min(W, soon ? kEdgeHold : kEdgeHoldFar);
-            int const gain = soon ? kEdgeGain : kEdgeGainFar;
-            for (int d = 1; d <= most; ++d) {
-                int a = room(d - 1), c = room(d);
-                if (a < 0 || c < 0 || a == kSurvived) break;
-                if (c != kSurvived && (c < a + kEdgeJump || c < room0 + gain || c < kEdgeRoom)) continue;
-                int n = count(d);
-                if (n < 0) break;
-                if (n >= c0) return done(d, WaveEdge, fmt::format("it runs into an edge in {} ticks, from then on it gets past it", room0));
-            }
+            int const most = soon ? W : std::min(W, early ? kEdgeHoldEarly : kEdgeHoldFar);
+            int const d = edge(most, soon ? kEdgeGain : kEdgeGainFar, soon ? kEdgeRoomSoon : kEdgeRoom);
+            if (d > 0 && count(d) >= c0) return done(d, WaveEdge, edgeText);
         }
         return done(0, WaveSent, fmt::format("your next click has {}{} ticks to work with (crash in {} without one)",
             c0, c0 >= kNextEnough ? "+" : "", room0));
@@ -1074,6 +1094,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         if (!e.ok) return send(idx, target);
         WavePick w = pickWave(e, target, usual, window);
         ++g_tally.wave[w.kind];
+        g_clicks.addHeld(w.at > 0);
         if (verboseLog()) {
             std::string rs, cs;
             for (int r : w.rooms) rs += r == -2 ? "- " : r < 0 ? "? " : r == kSurvived ? "S " : fmt::format("{} ", r);

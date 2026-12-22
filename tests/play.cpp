@@ -23,7 +23,7 @@ namespace {
         std::vector<int> toggles;      // the intended route: ticks where the button changes (first = press)
         std::vector<float> y;          // the intended route's height per tick
         std::vector<float> lo, hi;     // room per tick (player center)
-        float x0 = 0, step = 0, speed = 0.9f;
+        float step = 0, rise = 0, speed = 0.9f; // per tick: right, and up or down
         bool mini = false;
         int end = 0;
     };
@@ -38,16 +38,15 @@ namespace {
 
     // Route from gaps between toggles; walls `half` away from it.
     float g_speed = 0.9f; // game speed all levels are made for
-    Level fromGaps(std::vector<int> const& gaps, float speed) {
-        speed = g_speed;
-        Level l; l.speed = speed; l.step = stepOf(speed);
+    Level fromGaps(std::vector<int> const& gaps, float speed, bool mini = false) {
+        Level l; l.speed = speed; l.mini = mini; l.step = stepOf(speed); l.rise = l.step * (mini ? 2 : 1);
         int t = 40; for (int g : gaps) { l.toggles.push_back(t); t += g; }
         l.end = t;
         float y = 2000; int k = 0; bool up = false;
         for (int i = 0; i <= l.end + 200; ++i) {
             while (k < static_cast<int>(l.toggles.size()) && l.toggles[k] == i) { up = !up; ++k; }
             l.y.push_back(y);
-            y += up ? l.step : -l.step;
+            y += up ? l.rise : -l.rise;
         }
         l.lo.assign(l.y.size(), -1e9f); l.hi.assign(l.y.size(), 1e9f);
         return l;
@@ -59,14 +58,14 @@ namespace {
     // A tunnel that follows the route, `half` units each way, wobbling a little.
     Level tunnel(Rng& r, int gapLo, int gapHi, float half, int n) {
         std::vector<int> g; for (int i = 0; i < n; ++i) g.push_back(ri(r, gapLo, gapHi));
-        Level l = fromGaps(g, 0.9f);
+        Level l = fromGaps(g, g_speed);
         for (int i = 20; i < l.end; ++i) { l.lo[i] = l.y[i] - half; l.hi[i] = l.y[i] + half; }
         return l;
     }
     // Open space with narrow gates every so often.
     Level gates(Rng& r, int gapLo, int gapHi, float half, int n) {
         std::vector<int> g; for (int i = 0; i < n; ++i) g.push_back(ri(r, gapLo, gapHi));
-        Level l = fromGaps(g, 0.9f);
+        Level l = fromGaps(g, g_speed);
         for (int i = 20; i < l.end; ++i) { l.lo[i] = l.y[i] - 70; l.hi[i] = l.y[i] + 70; }
         for (int t = 60; t < l.end; t += ri(r, 45, 90))
             for (int i = t; i < std::min(l.end, t + 12); ++i) { l.lo[i] = l.y[i] - half; l.hi[i] = l.y[i] + half; }
@@ -76,7 +75,7 @@ namespace {
     Level spam(Rng& r, int gap, float extra, int n) {
         std::vector<int> g; for (int i = 0; i < n; ++i) g.push_back(gap);
         g[0] = gap / 2;
-        Level l = fromGaps(g, 0.9f);
+        Level l = fromGaps(g, g_speed);
         float mn = 1e9, mx = -1e9;
         for (int i = l.toggles[0]; i < l.end; ++i) { mn = std::min(mn, l.y[i]); mx = std::max(mx, l.y[i]); }
         for (int i = l.toggles[0]; i < l.end + 200; ++i) { l.lo[i] = mn - extra; l.hi[i] = mx + extra; }
@@ -86,7 +85,7 @@ namespace {
     // `clear` to the route: the mod should have next to nothing to do.
     Level weave(Rng& r, int gapLo, int gapHi, float clear, int n) {
         std::vector<int> g; for (int i = 0; i < n; ++i) g.push_back(ri(r, gapLo, gapHi));
-        Level l = fromGaps(g, 0.9f);
+        Level l = fromGaps(g, g_speed);
         for (int t = 50; t < l.end; t += ri(r, 20, 60)) {
             bool above = ri(r, 0, 1); int len = ri(r, 6, 24);
             float off = clear + static_cast<float>(rf(r, 0, 30));
@@ -98,8 +97,22 @@ namespace {
     }
     // Nathan's "wave test 1": one press, held up a long diagonal tunnel.
     Level diagonal(Rng& r, float half) {
-        (void)r; Level l = fromGaps({160}, 0.9f);
+        (void)r; Level l = fromGaps({160}, g_speed);
         for (int i = 41; i < l.end; ++i) { l.lo[i] = l.y[i] - half; l.hi[i] = l.y[i] + half; }
+        return l;
+    }
+
+    // The start of a hard zigzag at 4x speed with the mini wave, from Nathan's
+    // Denouement log: gaps of 20 to 45 ticks, and only `slack` ticks either
+    // way that get through each opening.
+    Level zigzag(Rng& r, float slack, int n) {
+        std::vector<int> g; for (int i = 0; i < n; ++i) g.push_back(ri(r, 20, 45));
+        Level l = fromGaps(g, 1.6f, true);
+        float half = 2 * l.rise * (slack + 0.5f);
+        for (int i = 41; i < l.end; ++i) { l.lo[i] = l.y[i] - 90; l.hi[i] = l.y[i] + 90; }
+        // each opening sits a bit after its corner
+        for (size_t k = 0; k < l.toggles.size(); ++k)
+            for (int i = l.toggles[k] + 9; i < std::min(l.end, l.toggles[k] + 15); ++i) { l.lo[i] = l.y[i] - half; l.hi[i] = l.y[i] + half; }
         return l;
     }
 
@@ -109,7 +122,7 @@ namespace {
         game->m_player1 = new PIBPlayer();
         game->m_player1->m_gameLayer = game;
         auto* p = game->m_player1;
-        p->m_isDart = true; p->m_playerSpeed = l.speed; p->m_pos = {0, l.y[0]};
+        p->m_isDart = true; p->m_playerSpeed = l.speed; if (l.mini) p->m_vehicleSize = 0.6f; p->m_pos = {0, l.y[0]};
         game->m_floor = -1e6f;
         game->m_tunnel = [&l](float x, float& lo, float& hi) {
             float t = x / l.step; int i = std::clamp(static_cast<int>(std::lround(t)), 0, static_cast<int>(l.lo.size()) - 1);
@@ -134,11 +147,11 @@ namespace {
             seen.push_back(p->m_pos.y);
             int from = std::max(0, t - h.lag);
             float yhat = seen[from];
-            for (int u = from; u < t; ++u) yhat += mine[u] * l.step;
+            for (int u = from; u < t; ++u) yhat += mine[u] * l.rise;
             if (k < l.toggles.size()) {
                 double e = yhat - l.y[t];
                 double s = btn ? 1 : -1;
-                double shift = (k == 0 || h.oneClick) ? 0 : std::clamp(-h.gain * e / (2 * l.step * s), -25.0, 25.0);
+                double shift = (k == 0 || h.oneClick) ? 0 : std::clamp(-h.gain * e / (2 * l.rise * s), -25.0, 25.0);
                 if (t >= l.toggles[k] + shift + n) {
                     btn = !btn; ++k; n = noise(r); ++res.inputs;
                     auto t0 = testgame::fakeNs;
@@ -335,6 +348,10 @@ int main(int argc, char** argv) {
     add("weave, fast",          [](Rng& r) { return weave(r, 14, 40, 22, 24); }, ok);
     add("weave, open, early clicks", [](Rng& r) { return weave(r, 25, 60, 26, 16); }, early);
     add("one click, diagonal, early", [](Rng& r) { return diagonal(r, 5); }, Human{3, -8, 0, 40, true});
+    add("zigzag, 4x mini, early clicks", [](Rng& r) { return zigzag(r, 1.5f, 6); }, Human{2, -7});
+    add("zigzag, 4x mini",      [](Rng& r) { return zigzag(r, 1.5f, 6); }, Human{2, 0});
+    add("zigzag, 4x mini, roomy", [](Rng& r) { return zigzag(r, 5, 12); }, Human{3, 0});
+    add("zigzag, 4x mini, roomy, early", [](Rng& r) { return zigzag(r, 5, 12); }, Human{3, -7});
     add2("cube, triple spikes",             [](Rng& r) { return cube(r, 3, 150, 300, false, 12); }, Human{2, 0});
     add2("cube, triple spikes, early",      [](Rng& r) { return cube(r, 3, 150, 300, false, 12); }, Human{3, -12});
     add2("cube, close jumps, early",        [](Rng& r) { return cube(r, 2, 100, 160, false, 16); }, Human{4, -10});

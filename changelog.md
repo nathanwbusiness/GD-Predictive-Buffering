@@ -1,3 +1,7 @@
+# v2.2.1
+- Wave, early clicks into gaps (start of Denouement): the mod now waits for the opening ahead instead of a nearer spot that only looked safer, and it no longer skips the only tick that works because it lasts a little less than usual.
+- If your last few wave inputs needed holding, the mod knows you're clicking early and looks a bit further ahead for a gap. Not in spam.
+
 # v2.2.0
 - Wave: one new rule instead of the old six. The old ones compared how long you'd last with no next click, which is always longest right before the far wall, so in roomy corridors, spam and slow curves they dragged your clicks there. Now a click or release is moved only if that makes your next click easier: when hardly any next click could save you, or when you're a few ticks early for a gap. Everything else goes through as you played it.
 - Orbs: a quick tap a little before an orb now waits until you reach it, instead of being lost on the way. If you keep holding, nothing changes.
