@@ -4,8 +4,8 @@
 //
 //   g++ -O2 -std=c++23 -fno-access-control -DPIB_OFFLINE -Itests/stub -Isrc tests/play.cpp -o play && ./play
 //
-// What it can't tell: anything about GD's own collision code, slopes, portals
-// and most orbs. It's for comparing timing rules with each other.
+// It's for comparing timing rules with each other. Whether the mod does the right
+// thing, in every mode and with every object, is what check.cpp tests.
 #include <Geode/Geode.hpp>
 #include <condition_variable>
 #include <mutex>
@@ -34,7 +34,7 @@ namespace {
     };
     struct Result { int pass = 0, runs = 0, inputs = 0, held = 0; long long heldTicks = 0; int longHolds = 0; double maxUs = 0, sumUs = 0; double reached = 0; };
 
-    float stepOf(float speed) { PlayerObject p; p.m_playerSpeed = speed; return p.xPerTick(); }
+    float stepOf(float speed) { PlayerObject p; p.updateTimeMod(speed, true); return p.xPerTick(); }
 
     // Route from gaps between toggles; walls `half` away from it.
     float g_speed = 0.9f; // game speed all levels are made for
@@ -122,7 +122,8 @@ namespace {
         game->m_player1 = new PIBPlayer();
         game->m_player1->m_gameLayer = game;
         auto* p = game->m_player1;
-        p->m_isDart = true; p->m_playerSpeed = l.speed; if (l.mini) p->m_vehicleSize = 0.6f; p->m_pos = {0, l.y[0]};
+        p->toggleDartMode(true, true); p->updateTimeMod(l.speed, true); if (l.mini) p->m_vehicleSize = 0.6f; p->m_pos = {0, l.y[0]};
+        game->m_gameState.m_isFreeMode = true; // no floor or ceiling but the level's own
         game->m_floor = -1e6f;
         game->m_tunnel = [&l](float x, float& lo, float& hi) {
             float t = x / l.step; int i = std::clamp(static_cast<int>(std::lround(t)), 0, static_cast<int>(l.lo.size()) - 1);
@@ -201,7 +202,7 @@ namespace {
     // Does this list of taps get a cube, on the floor at tick `from`, to tick `until`?
     bool works(Course& c, std::vector<std::pair<int, int>> const& taps, int from, int until) {
         GJBaseGameLayer g; PlayerObject p; p.m_gameLayer = &g; g.m_player1 = &p; g.m_floor = c.floor;
-        p.m_playerSpeed = c.speed; p.m_pos = {from * p.xPerTick(), c.floor + 15}; p.m_isOnGround = true;
+        p.updateTimeMod(c.speed, true); p.m_pos = {from * p.xPerTick(), c.floor + 15}; p.m_isOnGround = true;
         std::vector<RingObject*> rings; layOut(c, g, rings);
         bool dead = false;
         testgame::kill = [&](PlayerObject*, GameObject*) { dead = true; };
@@ -250,7 +251,7 @@ namespace {
         Course c; c.ship = true; c.speed = g_speed; c.end = ticks; c.floor = -1e6f;
         double a = rf(r, 0, 6.28), b = rf(r, 0, 6.28);
         for (int t = 0; t < ticks + 300; ++t) {
-            c.path.push_back(static_cast<float>(2000 + swing * (std::sin(t / 60.0 + a) - std::sin(a)) + swing * 0.6 * (std::sin(t / 37.0 + b) - std::sin(b))));
+            c.path.push_back(static_cast<float>(2000 + swing * (std::sin(t / 80.0 + a) - std::sin(a)) + swing * 0.6 * (std::sin(t / 50.0 + b) - std::sin(b))));
             c.half.push_back(t < 60 ? 1e6f : half);
         }
         return c;
@@ -258,7 +259,8 @@ namespace {
     bool drive(Course& c, Human const& h, Rng& r, Result& res, bool trace) {
         auto* game = new PIBGameLayer(); auto* p = new PIBPlayer();
         game->m_player1 = p; p->m_gameLayer = game; game->m_floor = c.floor;
-        p->m_playerSpeed = c.speed; p->m_isShip = c.ship;
+        p->updateTimeMod(c.speed, true); if (c.ship) p->toggleFlyMode(true, true);
+        game->m_gameState.m_isFreeMode = true;
         p->m_pos = {0, c.ship ? c.path[0] : c.floor + 15}; p->m_isOnGround = !c.ship;
         std::vector<RingObject*> rings; layOut(c, *game, rings);
         float step = stepOf(c.speed);
@@ -297,7 +299,7 @@ namespace {
                     // sees a moment ago, moves that on, and steers for a point ahead
                     int s = std::max(0, t - 8); double y = ys[s] + vs[s] * 0.25 * (t - s) + err;
                     int ahead = 24; double want = (c.path[t + ahead] - y) / (0.25 * ahead);
-                    bool down = vs[s] + (btn ? 0.8 : -0.7) < want;
+                    bool down = vs[s] + (btn ? 0.8 : -0.55) < want;
                     if (down != btn) { change(down); wait = 5 + ri(r, 0, 4); }
                 }
             }
