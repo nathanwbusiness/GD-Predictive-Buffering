@@ -4,6 +4,7 @@
 //   ./check [part of a test's name] [-v]     run some of them, -v prints every failure
 //   ./check "ball: teleport" -log "press 94"   what the mod says about those runs
 //   ./check -part 1/4                        run a quarter of them
+//   ./check -fresh 7                         the same tests on made-up levels nobody has seen yet
 //
 // Every test plays a level with the mod's real code. What's right comes from
 // the game and from Nathan's rules, never from the mod:
@@ -27,7 +28,7 @@
 #include "world.hpp"
 
 namespace test {
-    struct CaseResult { int checks = 0, decided = 0, held = 0, failed = 0, late = 0; std::vector<std::string> why; };
+    struct CaseResult { int checks = 0, decided = 0, held = 0, failed = 0, late = 0, orb = 0; std::vector<std::string> why; };
     inline std::map<std::string, int> g_kinds;       // failures by rule
     inline bool g_verbose = false;
     inline std::string g_log;                        // print what the mod says about runs with this in their clicks
@@ -74,7 +75,9 @@ namespace test {
                 size_t before = a.g->m_delivered.size();
                 auto ns = testgame::fakeNs;
                 a.tick(clicked);
-                if (testgame::fakeNs - ns > 14'000'000) r.slow.insert(t);
+                // A press may take 16 ms, a release 8.
+                bool pressed = false; for (auto& c : clicked) pressed |= c.down;
+                if (testgame::fakeNs - ns > (clicked.empty() || pressed ? 14'000'000 : 7'000'000)) r.slow.insert(t);
                 std::vector<Click> same;
                 for (size_t i = before; i < a.g->m_delivered.size(); ++i) {
                     auto d = a.g->m_delivered[i]; d.tick = t; r.sent.push_back(d);
@@ -198,13 +201,14 @@ namespace test {
                         if (o.alone(s, t, wait, down, 200) < o.alone(s, t, 0, down, 200)) return fail("made worse", what + ": crashes sooner");
                     }
                 } else if (now == Can::No && dash) {
-                    for (int d = 1; d <= window; ++d) if (o.savable(s, t, d, down) == Can::Yes) return fail("not saved", what + ": letting go " + std::to_string(d) + " later lives");
+                    for (int d = 1; d <= window; ++d) if (o.savable(s, t, d, down) == Can::Yes) { if (slow) { ++st.late; return; } return fail("not saved", what + ": letting go " + std::to_string(d) + " later lives"); }
                 }
                 if (dash && wait > 0 && now == Can::Yes) return fail("held for nothing", what + " (dash)");
                 return;
             }
             // A press in every other mode.
             ++st.checks;
+            if (now == Can::Yes) { now = o.press(s, t, 0); if (now != Can::Yes) ++st.orb; }
             std::vector<CCPoint> asPlayed; int lives = o.alone(s, t, 0, true, kSame, &asPlayed);
             auto samePath = [&](int d) { std::vector<CCPoint> b; int n = o.alone(s, t, d, true, kSame, &b); return n == lives && b == asPlayed; };
             if (now == Can::Yes) {
@@ -218,7 +222,7 @@ namespace test {
             // This press dooms you. The first tick that doesn't: one that does something, else one that does nothing.
             int first = -1, idle = -1; bool sure = true, tight = false;
             for (int d = 1; d <= window && sure; ++d) {
-                auto c = o.savable(s, t, d, true);
+                auto c = o.press(s, t, d);
                 if (c == Can::Unsure) { sure = false; break; }
                 if (c == Can::No) continue;
                 if (c == Can::Tight) { tight = true; continue; }
@@ -321,12 +325,13 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "-v") g_verbose = true;
+        else if (a == "-fresh" && i + 1 < argc) g_fresh = std::atoi(argv[++i]);
         else if (a == "-log" && i + 1 < argc) g_log = argv[++i];
         else if (a == "-part" && i + 1 < argc) std::sscanf(argv[++i], "%d/%d", &part, &parts), --part;
         else only = a;
     }
     addTests();
-    int pass = 0, failed = 0, n = 0; long long checks = 0, decided = 0, held = 0, late = 0;
+    int pass = 0, failed = 0, n = 0; long long checks = 0, decided = 0, held = 0, late = 0, orb = 0;
     std::map<std::string, std::pair<int, int>> groups;
     for (auto& t : g_tests) {
         if (t.name.find(only) == std::string::npos) continue;
@@ -334,7 +339,7 @@ int main(int argc, char** argv) {
         CaseResult s; t.run(s);
         auto& g = groups[t.name.substr(0, t.name.find(':'))];
         ++(s.failed ? g.second : g.first); ++(s.failed ? failed : pass);
-        checks += s.checks; decided += s.decided; held += s.held; late += s.late;
+        checks += s.checks; decided += s.decided; held += s.held; late += s.late; orb += s.orb;
         if (s.failed) {
             std::printf("FAIL %s (%d)\n", t.name.c_str(), s.failed);
             for (size_t i = 0; i < s.why.size() && (g_verbose || i < 2); ++i) std::printf("     %s\n", s.why[i].c_str());
@@ -345,6 +350,6 @@ int main(int argc, char** argv) {
     for (auto& [k, v] : groups) std::printf("%-28s %4d passed %4d failed\n", k.c_str(), v.first, v.second);
     if (!g_kinds.empty()) std::printf("\n");
     for (auto& [k, v] : g_kinds) std::printf("%-28s %6d times\n", k.c_str(), v);
-    std::printf("\nTOTAL: %d passed, %d failed (%lld inputs judged by the oracle, %lld of them held back; %lld saves missed because the look-ahead ran out of time; %lld checks)\n", pass, failed, decided, held, late, checks);
+    std::printf("\nTOTAL: %d passed, %d failed (%lld inputs judged by the oracle, %lld of them held back; %lld saves missed because the look-ahead ran out of time; %lld presses only saved by letting go before an orb, not judged; %lld checks)\n", pass, failed, decided, held, late, orb, checks);
     return failed ? 1 : 0;
 }

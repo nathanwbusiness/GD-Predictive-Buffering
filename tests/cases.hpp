@@ -123,6 +123,7 @@ inline bool interesting(Oracle& o, int from, int to) {
     }
     return no && yes;
 }
+inline int g_fresh = 0; // -fresh N: other made-up levels than the usual ones (0)
 inline Level madeUp(std::string const& what, Mode m, Kind const& k, int seed) {
     Level best;
     float const speeds[] = {0.9f, 0.9f, 0.9f, 0.7f, 1.1f, 1.3f, 1.6f};
@@ -162,12 +163,12 @@ inline void addTests() {
     auto all = kinds();
     for (size_t k = 0; k < all.size(); ++k) for (auto m : kModes) for (int seed = 1; seed <= 2; ++seed)
         add(std::string(name(m)) + ": " + all[k].name + " " + std::to_string(seed), [=, kind = all[k]](CaseResult& st) {
-            Level l = madeUp(std::string(name(m)) + " " + kind.name, m, kind, static_cast<int>(k) * 40 + static_cast<int>(m) * 5 + seed);
+            Level l = madeUp(std::string(name(m)) + " " + kind.name, m, kind, static_cast<int>(k) * 40 + static_cast<int>(m) * 5 + seed + g_fresh * 10007);
             sweep(l, st, 14, 120, seed == 1 ? 10 : 45, 16, 4);
         });
 
     // ---- several clicks in a row through made-up levels with a bit of everything
-    for (auto m : kModes) for (int seed = 1; seed <= 25; ++seed) add(std::string("mixed ") + name(m) + ": " + std::to_string(seed), [=](CaseResult& st) {
+    for (auto m : kModes) for (int seed = 1; seed <= 25; ++seed) add(std::string("mixed ") + name(m) + ": " + std::to_string(seed), [=, seed = seed + g_fresh * 1000](CaseResult& st) {
         static auto const all = kinds();
         Rng r(static_cast<unsigned>(seed * 77 + static_cast<int>(m) * 10007));
         Level l = begin(std::string("mixed ") + name(m) + " " + std::to_string(seed), m, kSpeeds[r() % 5], r() % 3 == 0, r() % 3 == 0);
