@@ -39,7 +39,16 @@ The rules are described in `src/main.cpp`: `pickWave` (wave), `decideCube` (pres
 g++ -O2 -std=c++23 -fno-access-control -DPIB_OFFLINE -Itests/stub -Isrc tests/play.cpp -o play
 ./play 100 24        # 100 attempts per level, Buffer Window 24
 ```
-It is for comparing rules with each other. It knows nothing about slopes, portals, moving objects or GD's own collision code.
+It is for comparing rules with each other.
+
+`tests/check.cpp` tests whether the mod does the right thing: every mode, portal, orb, pad, dash orb and slope, taps, holds, spam, respawns and running out of look-ahead time. What is right comes from the game and the design rules, not from the mod. Whoever writes the mod's code does not change these tests.
+```sh
+g++ -O2 -w -std=c++23 -fno-access-control -DPIB_OFFLINE -Itests/stub -Isrc tests/check.cpp -o check
+./check                                    # all of them, about 8 minutes
+./check "ship: " -v                        # the ones with that in their name, every failure printed
+./check "ball: teleport" -log "press 94"   # what the mod notes in those runs
+```
+The stand-in's physics was decoded from GD 2.2091 and compared with 13,703 logged moves. Collisions and spider jumps have not been compared with the real game, and moving objects are not tested.
 
 ## Notes and limitations
 - The mod changes when your inputs reach the game. Treat it as a practice and learning tool, and turn it off for runs you plan to submit or show as legit.
