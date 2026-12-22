@@ -74,6 +74,9 @@ namespace {
     // v2.1.55 (2-1 vote): cube-like presses get a bigger look-ahead budget. In
     // Slaughterhouse (log 21.55.15) 45 presses timed out and were blind-held;
     // 20 deaths came while the click was still pending.
+    constexpr long long kYellowUs = 1500; // after a timeout, to ask about a click that does nothing yet
+    constexpr double kFirstShare = 0.8; // of a press's time, for the first look at your own timing
+    constexpr int kOrbCrashSoon = 48; // ticks (0.2 s): an orb that kills you within this is worth avoiding unproven
     inline constexpr double kLookAgainShare = 0.2; // of that, for a second look at your own timing
     constexpr long long kCubeSoftUs = 16000, kCubeHardUs = 22000;
     constexpr long long kFrameUs = 4000;                                // per frame, for re-checks
@@ -106,6 +109,8 @@ namespace {
         bool recheck = false;    // cube rule: re-checked every tick instead
         int left = 0;            // recheck: ticks left in the window
         int leftStart = 0;       // recheck: window at the start (v2.1.54: for logging how long it was held)
+        int scan = 0;            // recheck: ticks from now already known to doom you
+        bool scanTap = false;    // recheck: that was worked out for a tap
         bool cubeRule = false;   // the pending input uses the cube rule
         bool rescued = false;    // the mod let go for you while you still hold
         int holdOkUntil = 0;     // rescue check: holding is known safe until this tick
@@ -737,13 +742,23 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         b.cubeRule = cubeRule;
     }
 
-    void startRecheck(int idx, bool target, int left) {
+    // You let go while the press waits. In cube-like modes your release
+    // follows on the next tick, so the click is a tap. In robot and ship the
+    // release gets its own tick, so the press can still be a long one.
+    static bool asTap(Buf const& b, PlayerObject* p) {
+        return !b.realHeld && !p->m_isRobot && !p->m_isShip;
+    }
+
+    // `scan`: how many ticks from now on are already known to doom you.
+    void startRecheck(int idx, bool target, int left, int scan = 0) {
         auto& b = g_buf[idx];
         b.pending = true;
         b.recheck = true;
         b.target = target;
         b.left = left;
         b.leftStart = left;
+        b.scan = scan;
+        b.scanTap = asTap(b, playerFor(idx));
         b.cubeRule = true;
     }
 
@@ -776,7 +791,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 // A tap while the press waits: the press still lands on its
                 // tick, then the release is timed. Under the cube rule the
                 // press is re-checked as a tap from now on.
-                if (b.cubeRule && !b.recheck) startRecheck(idx, true, std::max(1, b.left));
+                if (b.cubeRule && !b.recheck && asTap(b, p)) startRecheck(idx, true, std::max(1, b.left));
                 return;
             }
             // Pressed again while a release waits: the game still sees it held.
@@ -866,7 +881,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         sim::startClock(kCubeSoftUs, kCubeHardUs);
         look::Engine e(this, p, b.gdHeld, window, horizonFor(p));
         if (!e.ok) return send(idx, true);
-        bool tap = !b.realHeld;
+        bool tap = asTap(b, p);
         int fire0 = -1;   // v2.1.55: does a press right now fire an orb?
         int maxD = std::min(window, e.baseEnd);
         // Green first (does something and you can be saved), then yellow (does
@@ -896,8 +911,13 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         // no longer crashing on the spot, the search can be trusted here.
         for (int d = 0; d <= maxD; ++d) {
             if (e.inputChangesNothing(d, true, tap, plain, look::kNoEffectTicks)) {
-                if (yellow < 0) yellow = d;
-                continue;
+                // Firing an orb is something, also when you'd have gone the
+                // same way for now (a dash along the floor, a custom orb).
+                int f = tap ? -1 : e.orbFireTick(d, look::kNoEffectTicks);
+                if (f < 0) {
+                    if (yellow < 0) yellow = d;
+                    continue;
+                }
             }
             // A held press that runs into an orb fires it there; clicks
             // after your press only count from then on.
@@ -906,7 +926,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             // v2.3.0: your own timing gets a second, closer look before the
             // mod decides it dooms you. The first may not use up its time.
             auto soft = sim::softDeadline;
-            if (d == 0) sim::softDeadline = std::min(soft, sim::clockStart + std::chrono::microseconds(static_cast<long long>(sim::budgetUs() * (1.0 - kLookAgainShare))));
+            if (d == 0) sim::softDeadline = std::min(soft, sim::clockStart + std::chrono::microseconds(static_cast<long long>(sim::budgetUs() * kFirstShare)));
             Res r = e.savable(d, true, tap, fire >= 0 ? fire : INT_MIN);
             sim::softDeadline = soft;
             if (d == 0 && r != Res::Yes && e.lookAgain(0, true, tap, fire >= 0 ? fire : INT_MIN, kLookAgainShare)) r = Res::Yes;
@@ -927,6 +947,17 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                     orbs.empty() ? std::string() : " (on " + orbs + ")"));
                 return go(d, fire);
             }
+            if (r == Res::Unknown && yellow >= 0) {
+                // Out of time with nothing better found. A click that does
+                // nothing yet can still be the right one (the jump comes when
+                // you land): a moment more to ask that beats holding blind.
+                sim::softDeadline = std::min(sim::hardDeadline, sim::Clock::now() + std::chrono::microseconds(kYellowUs));
+                if (e.savable(yellow, true, tap) == Res::Yes) {
+                    note(fmt::format("{} press held {} tick(s): it changes nothing at first and you can be saved from it (look-ahead ran out of time at +{})", modeName(p), yellow, d));
+                    if (yellow > 0) return hold(idx, true, yellow, true);
+                    return send(idx, true);
+                }
+            }
             if (r == Res::Unknown) {
                 if (d == 0) {
                     // v2.1.29 (green orb: an early click into an orb went
@@ -935,12 +966,15 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                     // gets you through the whole look-ahead on its own.
                     if (fire >= 0 && !tap) {
                         int r0 = e.room(0, true);
-                        if (r0 != kSurvived && r0 >= 0) {
+                        // Far off, you still have time to click your way out:
+                        // then not knowing means your timing, as everywhere else.
+                        if (r0 >= 0 && r0 < kOrbCrashSoon) {
                             for (int dd = 1; dd <= maxD; ++dd) {
                                 int rr = e.room(dd, true);
                                 if (rr < 0) break;
-                                if (rr == kSurvived) {
-                                    note(fmt::format("{} press held {} tick(s): it fires an orb that kills you in {} ticks; from then on it gets you through (look-ahead ran out of time)",
+                                int f = rr == kSurvived ? -1 : e.orbFireTick(dd, window);
+                                if (rr == kSurvived || e.savable(dd, true, false, f >= 0 ? f : INT_MIN) == Res::Yes) {
+                                    note(fmt::format("{} press held {} tick(s): it fires an orb that kills you in {} ticks; from then on you can be saved (look-ahead ran out of time)",
                                         modeName(p), dd, r0));
                                     return hold(idx, true, dd, true);
                                 }
@@ -958,7 +992,9 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                     return send(idx, true);
                 }
                 note(fmt::format("{} press held, re-checking every tick (look-ahead ran out of time at +{})", modeName(p), d));
-                return startRecheck(idx, true, window);
+                // A tick where the click changes nothing yet was passed over, not
+                // ruled out: with nothing better found, it's the next to ask about.
+                return startRecheck(idx, true, window, yellow >= 0 ? yellow : d);
             }
         }
         if (yellow > 0) {
@@ -979,24 +1015,44 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             note(fmt::format("{} press sent: window ended after holding {} ticks (blind hold)", modeName(p), b.leftStart));
             return send(idx, b.target);
         }
+        // Go on where the look-ahead stopped: the click waits anyway, so use
+        // the time for the ticks still to come. v2.3.1 and earlier only asked
+        // about the current tick, again from scratch.
+        bool tap = asTap(b, p);
+        if (b.scanTap != tap) { b.scanTap = tap; b.scan = 0; } // you let go: another question
+        else if (b.scan > 0) --b.scan;
+        if (b.scan >= b.left) return; // nothing left to look at
         long long left = kFrameUs - g_frameUsedUs;
         if (left <= 0) { ++g_tally.recheckSkipped; return; }
         sim::startClock(left, left + 2000);
-        Res r;
+        int found = -1;
         {
-            look::Engine e(this, p, b.gdHeld, 0, horizonFor(p));
-            if (!e.ok) r = Res::Yes;
+            look::Engine e(this, p, b.gdHeld, b.left - 1, horizonFor(p));
+            if (!e.ok) found = 0;
             else {
-                int fire = (b.target && b.realHeld) ? e.orbFireTick(0, windowTicks()) : -1;
-                r = e.savable(0, b.target, !b.realHeld, fire >= 0 ? fire : INT_MIN);
+                int maxD = std::min(b.left - 1, e.baseEnd);
+                for (int d = b.scan, first = d; d <= maxD; ++d) {
+                    int fire = (b.target && !tap) ? e.orbFireTick(d, windowTicks()) : -1;
+                    Res r = e.savable(d, b.target, tap, fire >= 0 ? fire : INT_MIN);
+                    if (r == Res::Yes) { found = d; break; }
+                    if (r == Res::Unknown) {
+                        ++g_tally.recheckUnknown;
+                        if (d == first) b.scan = d + 1; // had the whole budget to itself: on to the next
+                        break;
+                    }
+                    b.scan = d + 1;
+                }
             }
         }
         g_frameUsedUs += sim::elapsedUs();
-        if (r == Res::Unknown) ++g_tally.recheckUnknown;
-        if (r == Res::Yes) {
-            note(fmt::format("{} press sent: you can be saved now, after holding {} of {} ticks", modeName(p), b.leftStart - b.left, b.leftStart));
-            send(idx, b.target);
-        }
+        if (found < 0) return;
+        int held = b.leftStart - b.left;
+        note(fmt::format("{} press {}: you can be saved {}, after holding {} of {} ticks", modeName(p), found ? "gets its tick" : "sent",
+            found ? "from " + std::to_string(found) + " tick(s) on" : std::string("now"), held + found, b.leftStart));
+        if (found == 0) return send(idx, b.target);
+        int rest = b.left;
+        hold(idx, b.target, found, true);
+        b.left = rest;
     }
 
     // ---- wave ----------------------------------------------------------------------
@@ -1813,8 +1869,12 @@ class $modify(PIBPlayer, PlayerObject) {
     }
 
     void ringJump(RingObject* ring, bool skipCheck) {
-        if (sim::isSim(this)) sim::ringUses.push_back(sim::curTick);
+        // The game calls this for every orb you touch and decides inside
+        // whether it fires: a hold that already jumped you off the ground
+        // doesn't fire one. Only count the ones that do.
+        size_t before = m_usedRings.size();
         PlayerObject::ringJump(ring, skipCheck);
+        if (sim::isSim(this) && m_usedRings.size() > before) sim::ringUses.push_back(sim::curTick);
     }
 
     // Effects the hidden player would draw into the level: never shown.

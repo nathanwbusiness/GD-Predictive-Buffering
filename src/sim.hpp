@@ -1070,6 +1070,7 @@ namespace look {
         // The tries before a crash are spaced out further back (kOffsets).
         // Above 0: also try every this many ticks all along the path.
         int every = 0;
+        static constexpr int kRobotJump[] = {4, 8, 12, 17, 24, 34, 46, 60}; // ticks into a robot jump; it can rise for 60
         static constexpr int kLookAgainEvery = 2;
 
         int search(int level, int t0, int last, int depthLeft) {
@@ -1129,6 +1130,9 @@ namespace look {
                     add(k, held ? 0 : 1);
                 }
                 add(lo, held ? 0 : 1);
+                // Robot: when you let go sets how high it jumps, so that's
+                // worth trying all through the jump, however far the crash.
+                if (held && sim::player->m_isRobot) for (int off : kRobotJump) add(lo + off, 0);
                 if (every > 0) for (int k = lo + every; k < s; k += every) add(k, held ? 0 : 1);
                 for (int k : orbCandidates(orbs, last, stop)) {
                     bool heldThen = levels[level][k - t0].held;
@@ -1495,10 +1499,18 @@ namespace look {
             std::erase_if(memo, [](auto const& kv) { return kv.second.best != kSurvived; });
             sim::softDeadline = std::min(soft, mine);
             every = kLookAgainEvery;
-            cut = false;
             end = d + horizon;
-            int t = startAt(d, target, tap);
-            bool found = t >= 0 && search(1, t, last == INT_MIN ? t : last, kWaveFollowUps) == kSurvived;
+            bool found = false;
+            // Few clicks first: most ways out need two, and going deep on
+            // the first idea leaves no time for the others.
+            for (int clicks : {2, 4, kWaveFollowUps}) {
+                if (sim::overBudget()) break;
+                cut = false;
+                int t = startAt(d, target, tap);
+                if (t < 0) break;
+                found = search(1, t, last == INT_MIN ? t : last, clicks) == kSurvived;
+                if (found) break;
+            }
             every = 0;
             cut = false;
             sim::softDeadline = soft;

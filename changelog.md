@@ -1,3 +1,12 @@
+# v2.3.2
+More from the separate tests, on levels made up fresh:
+- An orb you only touch no longer counts as fired. In robot, the look-ahead thought a held jump would fire the orb it ran into, and judged the click wrong.
+- Robot: the look-ahead tries letting go all through a jump, so it finds the lower jumps too.
+- Robot and ship: letting go while a press waits no longer turns it into the shortest possible tap in the look-ahead. The release gets its own tick.
+- If the look-ahead runs out of time on a click that fires an orb, it's only moved if the orb would kill you within 0.2 seconds.
+- While a click waits after running out of time, the mod keeps looking at the ticks ahead instead of starting over on each one.
+- Firing an orb always counts as doing something, also if your path stays the same at first (a dash along the floor).
+
 # v2.3.1
 Found by tests written separately from the mod:
 - Your own orbs get their flash back when the mod checks a press on them.
