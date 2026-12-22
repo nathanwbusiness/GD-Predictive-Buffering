@@ -193,7 +193,7 @@ namespace sim {
     X(m_lastSlideLeft) X(m_slideSlopeAngle) X(m_lastRotation) X(m_platformerXVelocity) \
     X(m_holdingRight) X(m_holdingLeft) X(m_leftPressedFirst) X(m_platformXMove) \
     X(m_hasPlatformMomentum) X(m_platformMomentum) X(m_platformRideTime) \
-    X(m_isOutOfBounds) X(m_fallStartY) X(m_isAccelerating) X(m_lastPortalPos) X(m_lastActivatedPortal)
+    X(m_isOutOfBounds) X(m_fallStartY) X(m_isAccelerating) X(m_accelerationOrSpeed) X(m_lastPortalPos) X(m_lastActivatedPortal)
 
     struct Extras {
 #define PIB_X_DECL(f) decltype(PlayerObject::f) f{};
@@ -272,7 +272,6 @@ namespace sim {
     };
 
     inline float pendingSpeed = 0.f;   // a speed portal counts from the next tick on
-    inline bool teleported = false;    // this tick
     inline bool enteredWave = false;   // some path went through a wave portal
 
     // Portals that can be used again and again fire once per touch: again
@@ -455,7 +454,6 @@ namespace sim {
             if (o->m_ignoreX) pos.x = from.x;
             if (o->m_ignoreY) pos.y = from.y;
             p->setPosition(pos);
-            teleported = true;
         }
         if (o->m_gravityMode == 1) p->flipGravity(false, true);
         else if (o->m_gravityMode == 2) p->flipGravity(true, true);
@@ -592,7 +590,8 @@ namespace look {
         PlayerCheckpoint* cp = nullptr;
         bool held = false;
         sim::Extras ex; // what the checkpoint doesn't keep
-        size_t used = 0, rings = 0;
+        std::vector<GameObject*> used; // orbs, pads, portals and blocks used up by then
+        std::vector<int> rings;
         std::vector<CCObject*> touching;
         // What portals change.
         GameObjectType mode = GameObjectType::CubePortal;
@@ -635,8 +634,8 @@ namespace look {
         { prof::Scope _a(prof::SvCp); p->saveToCheckpoint(s.cp); }
         s.held = heldNow;
         { prof::Scope _b(prof::SvExtra); s.ex.grab(p); }
-        s.used = sim::used.size();
-        s.rings = sim::ringUses.size();
+        s.used = sim::used;
+        s.rings = sim::ringUses;
         s.mode = sim::modeOf(p);
         s.size = p->m_vehicleSize;
         s.speed = p->m_playerSpeed;
@@ -681,8 +680,8 @@ namespace look {
         { prof::Scope _b(prof::LdExtra); s.ex.put(p); }
         prof::Scope _c(prof::LdRest);
         sim::clearLogs(p);
-        sim::used.resize(s.used);
-        sim::ringUses.resize(s.rings);
+        sim::used = s.used;
+        sim::ringUses = s.rings;
         if (auto* arr = p->m_touchingRings) {
             arr->removeAllObjects();
             for (auto* o : s.touching) arr->addObject(o);
@@ -704,7 +703,6 @@ namespace look {
         sim::HiddenScope _hs;
         sim::WorldScope _ws;
         sim::curTick = t;
-        sim::teleported = false;
         setButton(want);
         sim::beginTick(sim::player);
         sim::player->m_maybeIsColliding = false;
@@ -759,6 +757,42 @@ namespace look {
         for (auto& c : sim::contacts) if (c.tick >= t - 1) mix(static_cast<uint64_t>(c.id) + 1);
     }
 
+    // What the hidden player did lately that still changes what it can do:
+    // orbs and pads since the press, a flip or mode change a moment ago (the
+    // game forgives block hits after one), a running dash, a slope. Paths
+    // that meet in the same place but differ in these don't go on the same.
+    template <class F> void mixRecent(F const& mix) {
+        auto* p = sim::player;
+        uint64_t f = 0;
+        int i = 0;
+        for (bool b : {p->m_touchedRing, p->m_touchedCustomRing, p->m_touchedGravityPortal, p->m_touchedPad,
+                       p->m_brokeBlockSincePress, p->m_wasRobotJump, p->m_wasOnSlope, p->m_stateRingJump})
+            f |= static_cast<uint64_t>(b) << i++;
+        // Rising and boosted mean nothing in wave, where they'd only keep
+        // equal paths apart.
+        if (!p->m_isDart) {
+            for (bool b : {p->m_isRising, p->m_isAccelerating, p->m_hasStartedFalling, p->m_landedSinceFlip})
+                f |= static_cast<uint64_t>(b) << i++;
+        }
+        mix(f);
+        auto lately = [&](double when, double secs) { return when > 0.0 && p->m_totalTime - when < secs ? bitsOf(when) : 0; };
+        mix(lately(p->m_lastFlipTime, 0.25));
+        mix(lately(p->m_gameModeChangedTime, 0.25));
+        mix(lately(p->m_lastSpiderFlipTime, 0.1));
+        if (p->m_isRobot) mix(bitsOf(p->m_accelerationOrSpeed));
+        if (p->m_isDashing) mix(bitsOf(p->m_dashY));
+        if (p->m_isOnSlope || p->m_wasOnSlope) {
+            mix(reinterpret_cast<uintptr_t>(p->m_currentSlope2));
+            mix(bitsOf(p->m_slopeStartTime));
+            mix(bitsOf(p->m_slopeVelocity));
+            mix(p->m_slopeIsDownhill);
+        }
+        // Which orbs, pads and portals are spent, in any order.
+        uint64_t spent = 0;
+        for (auto* o : sim::used) spent += (reinterpret_cast<uintptr_t>(o) >> 4) * 0x9e3779b97f4a7c15ull;
+        mix(spent);
+    }
+
     // Everything that decides the hidden player's future on tick t.
     inline uint64_t stateKey(int t) {
         prof::Scope _p(prof::Key);
@@ -789,7 +823,7 @@ namespace look {
         mix(f);
         mix(p->m_touchingRings ? p->m_touchingRings->count() : 0);
         mix(p->m_usedRings.size());
-        for (auto* o : sim::used) mix(reinterpret_cast<uintptr_t>(o));
+        mixRecent(mix);
         mixPortals(mix, t);
         return h;
     }
@@ -822,7 +856,7 @@ namespace look {
         mix(f);
         mix(bitsOf(p->m_vehicleSize));
         mix(bitsOf(p->m_playerSpeed));
-        mix(sim::used.size());
+        mixRecent(mix);
         mixPortals(mix, t);
         return h;
     }
@@ -1033,6 +1067,11 @@ namespace look {
 
         // Full search from the current state (tick t0, last input on `last`).
         // Returns kSurvived or the latest death reached.
+        // The tries before a crash are spaced out further back (kOffsets).
+        // Above 0: also try every this many ticks all along the path.
+        int every = 0;
+        static constexpr int kLookAgainEvery = 2;
+
         int search(int level, int t0, int last, int depthLeft) {
             prof::PhaseGuard _ph(prof::PhSearch);
             bool held = heldNow;
@@ -1090,6 +1129,7 @@ namespace look {
                     add(k, held ? 0 : 1);
                 }
                 add(lo, held ? 0 : 1);
+                if (every > 0) for (int k = lo + every; k < s; k += every) add(k, held ? 0 : 1);
                 for (int k : orbCandidates(orbs, last, stop)) {
                     bool heldThen = levels[level][k - t0].held;
                     add(k, heldThen ? 2 : 1);
@@ -1442,6 +1482,27 @@ namespace look {
             if (r == kSurvived) return Res::Yes;
             if (cut) return Res::Unknown;
             return Res::No;
+        }
+
+        // savable() said no. Is that so, or did it miss the one early click
+        // that works? Looks again with clicks all along the path, for at most
+        // `share` of the decision's time. True only if it finds a way.
+        bool lookAgain(int d, bool target, bool tap, int last, double share) {
+            if (!has(d) || sim::overBudget()) return false;
+            auto soft = sim::softDeadline;
+            auto mine = sim::Clock::now() + std::chrono::microseconds(static_cast<long long>(sim::budgetUs() * share));
+            // What the first search gave up on must be searched again.
+            std::erase_if(memo, [](auto const& kv) { return kv.second.best != kSurvived; });
+            sim::softDeadline = std::min(soft, mine);
+            every = kLookAgainEvery;
+            cut = false;
+            end = d + horizon;
+            int t = startAt(d, target, tap);
+            bool found = t >= 0 && search(1, t, last == INT_MIN ? t : last, kWaveFollowUps) == kSurvived;
+            every = 0;
+            cut = false;
+            sim::softDeadline = soft;
+            return found;
         }
 
         // Like savable(), but also returns the follow-ups (tick, action) of a

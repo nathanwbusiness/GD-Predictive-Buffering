@@ -74,6 +74,7 @@ namespace {
     // v2.1.55 (2-1 vote): cube-like presses get a bigger look-ahead budget. In
     // Slaughterhouse (log 21.55.15) 45 presses timed out and were blind-held;
     // 20 deaths came while the click was still pending.
+    inline constexpr double kLookAgainShare = 0.2; // of that, for a second look at your own timing
     constexpr long long kCubeSoftUs = 16000, kCubeHardUs = 22000;
     constexpr long long kFrameUs = 4000;                                // per frame, for re-checks
     constexpr long long kDebugUs = 3000;                                // per frame, debug graph
@@ -902,7 +903,13 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             // after your press only count from then on.
             int fire = tap ? -1 : e.orbFireTick(d, window);
             if (d == 0) fire0 = fire;
+            // v2.3.0: your own timing gets a second, closer look before the
+            // mod decides it dooms you. The first may not use up its time.
+            auto soft = sim::softDeadline;
+            if (d == 0) sim::softDeadline = std::min(soft, sim::clockStart + std::chrono::microseconds(static_cast<long long>(sim::budgetUs() * (1.0 - kLookAgainShare))));
             Res r = e.savable(d, true, tap, fire >= 0 ? fire : INT_MIN);
+            sim::softDeadline = soft;
+            if (d == 0 && r != Res::Yes && e.lookAgain(0, true, tap, fire >= 0 ? fire : INT_MIN, kLookAgainShare)) r = Res::Yes;
             if (fire >= 0 && d == 0 && debugGraph() && orbs.empty()) orbs = fmt::format("an orb {} ticks ahead, held into", fire);
             if (r == Res::Yes) {
                 if (d == 0) {
@@ -1293,14 +1300,14 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             auto* o = (*objects)[i];
             if (!o) continue;
             if (sim::classify(o) != sim::Kind::Keep) continue;
+            if (o->m_objectType == GameObjectType::Breakable && sim::wasUsed(o)) continue; // it broke this one
             keep.push_back(o);
             if (sim::collect && sim::isObstacle(o)) sim::seen.insert(o);
             if (o->m_objectType != GameObjectType::TeleportPortal) continue;
-            // The game stops here when a teleport portal moves you: what's
-            // left at the old spot can't touch you any more.
+            // The game checks the rest against where a teleport portal put
+            // you. A new call does that: it asks for your box again.
             GJBaseGameLayer::collisionCheckObjects(player, &keep, static_cast<int>(keep.size()), dt);
             keep.clear();
-            if (sim::teleported) return;
         }
         if (!keep.empty()) GJBaseGameLayer::collisionCheckObjects(player, &keep, static_cast<int>(keep.size()), dt);
     }
@@ -1314,6 +1321,15 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         if (!sim::isPortal(object)) return true;
         sim::usePortal(object);
         return false;
+    }
+
+    // A block the hidden player breaks is gone for it, not for you.
+    void destroyObject(GameObject* object) {
+        if (sim::hiddenBusy > 0) {
+            if (object && !sim::wasUsed(object)) sim::used.push_back(object);
+            return;
+        }
+        GJBaseGameLayer::destroyObject(object);
     }
 
     // Teleport orbs call this from the player's jump.
@@ -1684,7 +1700,9 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
 #define PIB_ACTIVATION_HOOKS(Class)                                              \
     void activatedByPlayer(PlayerObject* p) {                                    \
         if (sim::isSim(p)) {                                                     \
-            if (!sim::wasUsed(this)) sim::used.push_back(this);                  \
+            /* Multi Activate orbs and pads are never used up */                 \
+            if (!this->canMultiActivate(p->m_isPlatformer) && !sim::wasUsed(this)) \
+                sim::used.push_back(this);                                       \
             if (typeinfo_cast<RingObject*>(static_cast<GameObject*>(this)))      \
                 sim::ringUses.push_back(sim::curTick);                           \
             return;                                                              \
@@ -1703,24 +1721,25 @@ class $modify(PIBEnhancedObject, EnhancedGameObject) {
     PIB_ACTIVATION_HOOKS(EnhancedGameObject)
 
     // Orbs light up while a player overlaps them. The hidden player's
-    // touches must not change that.
+    // touches must not change that. (Not sim::running: your own press is
+    // sent while the look-ahead is still open, and your orb lost its flash.)
     void powerOnObject(int state) {
-        if (sim::running) return;
+        if (sim::hiddenBusy > 0) return;
         EnhancedGameObject::powerOnObject(state);
     }
     void powerOffObject() {
-        if (sim::running) return;
+        if (sim::hiddenBusy > 0) return;
         EnhancedGameObject::powerOffObject();
     }
 };
 
 class $modify(PIBRing, RingObject) {
     void powerOnObject(int state) {
-        if (sim::running) return;
+        if (sim::hiddenBusy > 0) return;
         RingObject::powerOnObject(state);
     }
     void spawnCircle() {
-        if (sim::running) return;
+        if (sim::hiddenBusy > 0) return;
         RingObject::spawnCircle();
     }
 };
@@ -1857,6 +1876,11 @@ class $modify(PIBPlayLayer, PlayLayer) {
     void toggleGlitter(bool visible) {
         if (sim::hiddenBusy > 0) return;
         PlayLayer::toggleGlitter(visible);
+    }
+    // The flash across the screen when gravity turns.
+    void playGravityEffect(bool flip) {
+        if (sim::hiddenBusy > 0) return;
+        PlayLayer::playGravityEffect(flip);
     }
 
     void destroyPlayer(PlayerObject* player, GameObject* object) {

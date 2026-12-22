@@ -1,3 +1,12 @@
+# v2.3.1
+Found by tests written separately from the mod:
+- Your own orbs get their flash back when the mod checks a press on them.
+- The hidden player no longer breaks breakable blocks in your level, or shows the gravity flash of blue pads.
+- Orbs and pads that work more than once (Multi Activate) are now looked ahead as such.
+- A portal could count twice in the look-ahead after it had tried another click. It also mixed up paths that met in one spot with a different robot jump, dash, slope or gravity flip behind them.
+- After a teleport portal, everything at the exit counts on the same tick, as in the game.
+- In all modes but wave, a click the look-ahead calls hopeless gets a second, closer look before the mod delays it.
+
 # v2.3.0
 - The look-ahead now goes through portals. Before, it stopped at the first one and assumed everything behind it was fine, so clicks right before a transition were judged blind. The hidden player now changes game mode, gravity, size and speed, and takes teleport portals and orbs, using the game's own code.
 - It still stops at dual portals, teleports with a random target, and dash orbs that a teleport turns.
