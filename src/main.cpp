@@ -58,6 +58,7 @@
 #include <bit>
 #include <cmath>
 #include <map>
+#include <utility>
 
 using look::Res;
 using sim::kSurvived;
@@ -111,6 +112,8 @@ namespace {
         int leftStart = 0;       // recheck: window at the start (v2.1.54: for logging how long it was held)
         int scan = 0;            // recheck: ticks from now already known to doom you
         bool scanTap = false;    // recheck: that was worked out for a tap
+        bool nothing = false;    // fixed tick: nothing saves you, there the press at least changes nothing
+        int nothingIn = 0;       // recheck: ticks until that tick, 0 = there is none
         bool cubeRule = false;   // the pending input uses the cube rule
         bool rescued = false;    // the mod let go for you while you still hold
         int holdOkUntil = 0;     // rescue check: holding is known safe until this tick
@@ -519,6 +522,7 @@ namespace {
     constexpr int kTrustedDoom = 28;
     // Wave rule (v2.2.0), tuned with tests/play.cpp.
     constexpr int kWaveMostHold = 24;  // rule 1 never moves an input further than this (0.1 s)
+    constexpr int kWaveCheck = 120;   // before a wave input waits: ticks looked ahead for a dead end it would lead into
     constexpr int kWaveLook = 78;      // ticks looked ahead; lasting that long counts as getting through
     constexpr int kNextSoonest = 6;    // your next click can't come sooner than this
     constexpr int kNextNeed = 20;      // a next click works if you live this long after it
@@ -740,6 +744,8 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         b.wait = d;
         b.left = windowTicks();
         b.cubeRule = cubeRule;
+        b.nothing = false;
+        b.nothingIn = 0;
     }
 
     // You let go while the press waits. In cube-like modes your release
@@ -757,6 +763,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         b.target = target;
         b.left = left;
         b.leftStart = left;
+        b.nothingIn = 0;
         b.scan = scan;
         b.scanTap = asTap(b, playerFor(idx));
         b.cubeRule = true;
@@ -791,7 +798,11 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 // A tap while the press waits: the press still lands on its
                 // tick, then the release is timed. Under the cube rule the
                 // press is re-checked as a tap from now on.
-                if (b.cubeRule && !b.recheck && asTap(b, p)) startRecheck(idx, true, std::max(1, b.left));
+                if (b.cubeRule && !b.recheck && asTap(b, p)) {
+                    int const at = b.nothing ? b.wait : 0; // still where it goes if nothing better turns up
+                    startRecheck(idx, true, std::max(1, b.left));
+                    b.nothingIn = at;
+                }
                 return;
             }
             // Pressed again while a release waits: the game still sees it held.
@@ -1000,7 +1011,9 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         if (yellow > 0) {
             note(fmt::format("{} press held {} tick(s): no tick in the window survives, a click there changes nothing",
                 modeName(p), yellow));
-            return hold(idx, true, yellow, true);
+            hold(idx, true, yellow, true);
+            b.nothing = true;
+            return;
         }
         note(fmt::format("{} press sent now: {}", modeName(p),
             yellow == 0 ? "no green tick in the window, and a click now changes nothing" : "no tick in the window survives"));
@@ -1015,15 +1028,24 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             note(fmt::format("{} press sent: window ended after holding {} ticks (blind hold)", modeName(p), b.leftStart));
             return send(idx, b.target);
         }
+        bool const lastCall = b.nothingIn > 0 && --b.nothingIn == 0;
+        if (recheckAhead(idx, p) || !lastCall) return;
+        note(fmt::format("{} press sent: no tick in the window survives, a click here changes nothing", modeName(p)));
+        send(idx, b.target);
+    }
+
+    // True if the press got its tick (or was sent).
+    bool recheckAhead(int idx, PlayerObject* p) {
+        auto& b = g_buf[idx];
         // Go on where the look-ahead stopped: the click waits anyway, so use
         // the time for the ticks still to come. v2.3.1 and earlier only asked
         // about the current tick, again from scratch.
         bool tap = asTap(b, p);
         if (b.scanTap != tap) { b.scanTap = tap; b.scan = 0; } // you let go: another question
         else if (b.scan > 0) --b.scan;
-        if (b.scan >= b.left) return; // nothing left to look at
+        if (b.scan >= b.left) return false; // nothing left to look at
         long long left = kFrameUs - g_frameUsedUs;
-        if (left <= 0) { ++g_tally.recheckSkipped; return; }
+        if (left <= 0) { ++g_tally.recheckSkipped; return false; }
         sim::startClock(left, left + 2000);
         int found = -1;
         {
@@ -1045,14 +1067,15 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             }
         }
         g_frameUsedUs += sim::elapsedUs();
-        if (found < 0) return;
+        if (found < 0) return false;
         int held = b.leftStart - b.left;
         note(fmt::format("{} press {}: you can be saved {}, after holding {} of {} ticks", modeName(p), found ? "gets its tick" : "sent",
             found ? "from " + std::to_string(found) + " tick(s) on" : std::string("now"), held + found, b.leftStart));
-        if (found == 0) return send(idx, b.target);
+        if (found == 0) { send(idx, b.target); return true; }
         int rest = b.left;
         hold(idx, b.target, found, true);
         b.left = rest;
+        return true;
     }
 
     // ---- wave ----------------------------------------------------------------------
@@ -1075,7 +1098,24 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         std::vector<int> rooms, counts; // per tick, -2 = not worked out, -1 = out of time
         WaveCase kind = WaveSent;
     };
+    // The rules below go by how long you last and how many ticks your next
+    // click has. Neither sees a dead end further on: a later tick can last
+    // longer just because it goes through a portal into one. So a wait that
+    // leaves you with no way out is dropped if your own timing has one.
     WavePick pickWave(look::Engine& e, bool target, int usual, int window) {
+        WavePick w = pickWaveTick(e, target, usual, window);
+        if (w.at <= 0) return w;
+        int const look = std::exchange(e.horizon, kWaveCheck);
+        bool const trap = e.savable(w.at, target) == Res::No && e.savable(0, target) == Res::Yes;
+        e.horizon = look;
+        if (trap) {
+            w.why = fmt::format("waiting {} tick(s) would lead into a dead end, now you can still be saved", w.at);
+            w.at = 0;
+            w.kind = WaveSent;
+        }
+        return w;
+    }
+    WavePick pickWaveTick(look::Engine& e, bool target, int usual, int window) {
         WavePick w;
         char const* what = target ? "press" : "release";
         int const need = usual > 0 ? std::clamp(usual * 6 / 10, 8, kNextNeed) : kNextNeed;

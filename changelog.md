@@ -1,3 +1,7 @@
+# v2.3.3
+- Wave: before an input waits, the look-ahead checks 0.5 seconds ahead whether waiting leads into a dead end, for example behind a portal. If it does and your own timing can still be saved, your timing wins.
+- Fixed: a click that was held to a tick where it changes nothing lost that tick if you let go while it waited, and was sent too late.
+
 # v2.3.2
 More from the separate tests, on levels made up fresh:
 - An orb you only touch no longer counts as fired. In robot, the look-ahead thought a held jump would fire the orb it ran into, and judged the click wrong.
