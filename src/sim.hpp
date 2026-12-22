@@ -449,7 +449,7 @@ namespace sim {
         if (to) {
             CCPoint from = p->getPosition(), pos;
             p->m_fallStartY = 0.f;
-            if (o->m_objectID == 747) pos = {from.x, o->getRealPosition().y + yOffset};
+            if (o->m_objectID == 747) pos = CCPoint(from.x, o->getRealPosition().y + yOffset);
             else pos = to->getRealPosition();
             if (o->m_saveOffset) pos = pos + (from - o->getRealPosition());
             if (o->m_ignoreX) pos.x = from.x;
@@ -473,7 +473,7 @@ namespace sim {
             p->m_lastPortalPos = to->getPosition();
             p->m_lastActivatedPortal = to;
             p->m_touchingGround = false;
-            p->m_lastGroundedPos = {0.f, 0.f};
+            p->m_lastGroundedPos = CCPoint(0.f, 0.f);
         }
         if (o->m_redirectForceEnabled) {
             p->redirectPlayerForce(angle, o->m_redirectForceMod, o->m_redirectForceMin, o->m_redirectForceMax);
