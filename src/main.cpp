@@ -10,16 +10,21 @@
 //   first tick where you can be. If no tick in the buffer window works, it
 //   goes through as normal.
 //
-// Wave (presses and releases), robot and ship (releases), and releases in
-// any mode while dashing:
+//   A press in the air that does nothing until it runs into an orb waits
+//   until it gets there, so letting go early doesn't lose the click.
+//
+// Wave (presses and releases):
+//   An input is moved only if that makes your next click easier: it waits
+//   while hardly any next click could save you, or for a gap a few ticks
+//   ahead that it would miss now. Otherwise your timing goes through. See
+//   pickWave.
+//
+// Robot and ship (releases):
 //   For each tick in the buffer window the mod works out how long you'd
-//   survive if the input landed there ("the graph").
-//   - The input kills you: it waits for the tick that survives longest.
-//   - A later tick gets past the spot where the input now would crash,
-//     through the same opening (no block or spike between the two paths):
-//     it waits for that tick. Waiting only to hit the same thing later
-//     doesn't count, so in open space and straight sections you're free.
-//   - Otherwise it goes through. Your route.
+//   survive if the input landed there, and moves a release that would kill
+//   you, or (robot) that is a few ticks early for a tight gap.
+//
+// Letting go of a dash orb waits until that doesn't drop you into a crash.
 //
 // The mod never presses or releases for you (v2.1.17 removed the rescue
 // release at Nathan's request): it only moves an input you made, later.
@@ -73,7 +78,6 @@ namespace {
     bool enabled()    { return setting<bool>("enabled"); }
     bool debugGraph() { return setting<bool>("debug-graph"); }
     bool verboseLog() { return setting<bool>("verbose-log"); }
-    bool spamRules() { return setting<bool>("spam-rules"); }
 
     // The buffer window is set in physics ticks (GD's fixed 240 per second
     // steps), so it covers the same time on every PC: 1 tick to half a second.
@@ -184,7 +188,34 @@ namespace {
     long long g_frameUsedUs = 0; // re-check look-ahead spent this frame
     std::string g_lastWhy;       // debug: the last decision
 
+    // Your own clicks (when you made them, not when the mod sent them), for
+    // guessing when the next one comes.
+    struct Clicks {
+        std::vector<int> t;
+        void add(int tick) {
+            if (!t.empty() && tick < t.back()) t.clear();
+            t.push_back(tick);
+            if (t.size() > 5) t.erase(t.begin());
+        }
+        // Your rhythm: how many ticks after this click the next one usually
+        // comes, or 0 when your last gaps were too uneven to say. Presses and
+        // releases can have different lengths, so the gap two back (the same
+        // kind as the one coming up) counts double.
+        int usualIf(int tick) const { Clicks c = *this; c.add(tick); return c.usual(); }
+        int usual() const {
+            int n = static_cast<int>(t.size());
+            if (n < 3) return 0;
+            int lo = INT_MAX, hi = 0, sum = 0, cnt = 0;
+            for (int i = std::max(1, n - 3); i < n; ++i) { int g = t[i] - t[i - 1]; lo = std::min(lo, g); hi = std::max(hi, g); sum += g; ++cnt; }
+            if (lo <= 0 || hi > 90 || hi * 10 > lo * 17 + 40) return 0;
+            sum += t[n - 2] - t[n - 3];
+            return std::max(1, sum / (cnt + 1));
+        }
+    };
+    Clicks g_clicks;
+
     void clearState() {
+        g_clicks.t.clear();
         ++g_inputSerial; // the debug graph starts over
         for (auto& b : g_buf) {
             b.pending = false; b.recheck = false; b.rescued = false;
@@ -292,7 +323,6 @@ namespace {
     std::string g_decNote;
     int g_decTick = -1, g_decSerial = 0;
     std::vector<int> g_decRooms;
-    std::string g_decReach;
     struct Verdicts { int yours = 0, held = 0, mod = 0, unknown = 0, beyond = 0; } g_verdicts;
 
     // At a real death: what the hidden player predicted at your last input,
@@ -324,17 +354,8 @@ namespace {
             int hold = h != std::string::npos && h + 6 < n.size() && n[h + 6] >= '0' && n[h + 6] <= '9' ? std::atoi(n.c_str() + h + 6) : -1;
             int best = 0;
             for (size_t i = 0; i < R.size(); ++i)
-                if (g_decReach.empty() || i >= g_decReach.size() || g_decReach[i] == 'Y' || i == 0) best = std::max(best, R[i]);
-            if (n.find("rhythm stays yours") != std::string::npos) {
-                // v2.1.56: the rhythm veto sent your click as pressed on purpose
-                // (it lasts past your usual next click). Not the mod's choice.
-                ++v.yours; r = "YOURS (rhythm veto kept your click; it lasts past your usual gap)";
-            } else if (hold >= 0 && hold < static_cast<int>(R.size()) && static_cast<int>(g_decReach.size()) > hold &&
-                       g_decReach[hold] == 'Y' && g_decReach[0] != 'Y') {
-                // v2.1.56: every way from now on dies; the hold went to the first tick with a way through
-                // (21.41.29 'wave test 1': held 9 to room 1, labelled MOD because room 8 existed at +0).
-                ++v.held; r = fmt::format("HELD (held {} ticks: dead end now, a way through from that tick; the death came after)", hold);
-            } else if (hold >= 0 && hold < static_cast<int>(R.size())) {
+                best = std::max(best, R[i]);
+            if (hold >= 0 && hold < static_cast<int>(R.size())) {
                 int rr = R[hold];
                 if (rr == INT_MAX && g_inputSerial - g_decSerial > 2) { ++v.yours; r = fmt::format("YOURS (held to a safe tick, but you clicked {} more times before dying)", g_inputSerial - g_decSerial); }
                 else if (rr == INT_MAX) { ++v.mod; r = "MOD? (held to a tick the simulation said survives everything)"; }
@@ -366,7 +387,7 @@ namespace {
                 ++v.yours; r = "YOURS (the mod sent your click as pressed)";
             } else { ++v.unknown; r = "UNKNOWN (no room data; turn Verbose Log on)"; }
         }
-        g_decNote.clear(); g_decRooms.clear(); g_decReach.clear();
+        g_decNote.clear(); g_decRooms.clear();
         return r;
     }
 
@@ -377,7 +398,7 @@ namespace {
         // Debug Graph off (117 of ~530 deaths were UNKNOWN for that reason).
         if (debugGraph() || why.find("held") != std::string::npos || why.find("orb") != std::string::npos)
             plog::info("PIB: {}", why);
-        g_decNote = why; g_decTick = g_tick; g_decSerial = g_inputSerial; g_decRooms.clear(); g_decReach.clear();
+        g_decNote = why; g_decTick = g_tick; g_decSerial = g_inputSerial; g_decRooms.clear();
         g_lastWhy = std::move(why);
     }
 
@@ -385,6 +406,7 @@ namespace {
     // every ~10 s of play while inputs happen), so one playtest's log shows
     // how often decisions were held, and how often the look-ahead ran out of
     // time and the mod had to fall back to your own timing.
+    enum WaveCase { WaveSent, WaveFew, WaveEdge, WaveOneGo, WaveUnsure };
     struct Tally {
         int decisions = 0, sentNow = 0, held = 0, outOfTime = 0;
         long long heldTicks = 0, totalUs = 0, maxUs = 0;
@@ -393,10 +415,9 @@ namespace {
         // "No way out" verdicts that were sent through, checked against what
         // really happened: did you live through the whole look-ahead?
         int doomed = 0, doomedSurvived = 0, doomedDied = 0, doomedFar = 0;
-        int oneGoHeld = 0, dashHeld = 0;
-        int reachHeld = 0, reachDoomed = 0, reachUnsure = 0;
-        int spamDecisions = 0, spamWouldHold = 0;
-        int slackHeld = 0, slackSent = 0, slackUnsure = 0, slackFar = 0;
+        int dashHeld = 0;
+        int orbTaps = 0; // presses that waited until they reached an orb
+        int wave[5] = {}; // by WaveCase
         int dpOverrides = 0, dpUnsure = 0, dpExactNo = 0; // wave: exact search vs the quick one
         std::map<std::string, int> byMode;
         int lastLogTick = 0;
@@ -417,12 +438,12 @@ namespace {
             "lack of time {}, unanswered {}; rescue releases {}; look-ahead steps avg {} max {}; "
             "judged 'no way out' {} (of which far away and ignored {}), then you survived {}, died {}; "
             "exact search: said no way out {}, found a way where the quick one said none {}, unsure {}; "
-            "wave dead-end check: held {}, no way found {}, unsure {}; wave one-go held {}; dash releases held {}; wave slack: held {}, sent as pressed {}, unsure {}, crash too far {}; by mode:{}",
+            "dash releases held {}; wave: sent as pressed {}, held for your next click {}, held past an edge {}, held for one long go {}, unsure {}; by mode:{}",
             t.decisions, t.sentNow, t.held, t.held ? double(t.heldTicks) / t.held : 0.0, t.outOfTime,
             t.decisions ? t.totalUs / t.decisions : 0, t.maxUs, t.recheckSkipped, t.recheckUnknown,
             t.rescues, t.decisions ? t.stepsTotal / t.decisions : 0, t.stepsMax, t.doomed, t.doomedFar,
             t.doomedSurvived, t.doomedDied, t.dpExactNo, t.dpOverrides, t.dpUnsure,
-            t.reachHeld, t.reachDoomed, t.reachUnsure, t.oneGoHeld, t.dashHeld, t.slackHeld, t.slackSent, t.slackUnsure, t.slackFar, modes);
+            t.dashHeld, t.wave[WaveSent], t.wave[WaveFew], t.wave[WaveEdge], t.wave[WaveOneGo], t.wave[WaveUnsure], modes);
         // v2.1.30: where the look-ahead's time went (cycle counters, scaled
         // to real time against the wall clock over the same stretch).
         // v2.1.41: the speed lines were 30% of the bytes (one set per death);
@@ -453,7 +474,6 @@ namespace {
                 if (prof::phaseSteps[i]) ph += fmt::format(" {} {} ({:.0f}%);", prof::phaseNames[i], prof::phaseSteps[i], all ? 100.0 * prof::phaseSteps[i] / all : 0.0);
             plog::info("PIB steps by phase, input decisions only ({} in all):{}", all, ph);
             plog::info("PIB log cost: {}", plog::takeStats());
-            plog::info("PIB rhythm veto: {} decisions with a known rhythm, {} left alone because the click lasts until your next one; ", t.spamDecisions, t.spamWouldHold);
             plog::info("PIB death verdicts so far: yours {}, held {}, mod {}, beyond look-ahead {}, unknown {}", g_verdicts.yours, g_verdicts.held, g_verdicts.mod, g_verdicts.beyond, g_verdicts.unknown);
             prof::reset();
         }
@@ -463,14 +483,15 @@ namespace {
 }
 
 namespace {
-    // ---- wave rule ----------------------------------------------------------------
-    // Nathan's tight-gap rule (v2.1.11). An input that survives on its own
+    // ---- rules --------------------------------------------------------------------
+    // Ship and robot releases. Nathan's tight-gap rule (v2.1.11). An input that survives on its own
     // through the look-ahead goes through. One that survives only with more
     // inputs soon after (dark green) is held when there's a later run of
     // ticks where one input alone gets past the spot it would crash at, and
     // either that run is tight (8 ticks or fewer) or the input now would
     // crash within 8 ticks. Then it goes on the first tick of that run
     // (blue on the Debug Graph). Otherwise your timing wins.
+    constexpr int kOrbTap = 36;        // a tap this far (0.15 s) before an orb still hits it
     constexpr int kTightGap = 8;
     constexpr int kAlmostWall = 8;
     // v2.1.16 (Nathan: wave "takes over for you" in open space). The look-ahead
@@ -481,16 +502,25 @@ namespace {
     // is not acted on (your timing wins).
     constexpr int kWaveMaxHold = 12;
     constexpr int kTrustedDoom = 28;
-    constexpr int kLongHold = 20;      // one-go rule: a single held input must last this many ticks
-    constexpr int kLongGain = 16;      // ... and this many more than your own timing
-    constexpr int kOneGoNear = 48;     // one-go rule: your input crashes within this many ticks
-    constexpr int kSlackH = 24;        // wave slack search: ticks after the window
-    constexpr size_t kSlackCap = 96;   // wave slack search: different paths kept per tick
+    // Wave rule (v2.2.0), tuned with tests/play.cpp.
+    constexpr int kWaveMostHold = 24;  // rule 1 never moves an input further than this (0.1 s)
+    constexpr int kWaveLook = 78;      // ticks looked ahead; lasting that long counts as getting through
+    constexpr int kNextSoonest = 6;    // your next click can't come sooner than this
+    constexpr int kNextNeed = 20;      // a next click works if you live this long after it
+    constexpr int kNextEnough = 10;    // this many ticks that work are plenty for a person
+    constexpr int kNextGain = 3;       // a move must win at least this many
+    constexpr int kEdgeNear = 60;      // rule 2 only looks at crashes this close
+    constexpr int kEdgeJump = 10;      // a crash moving this much further in one tick is an edge
+    constexpr int kEdgeRoom = 20;      // past the edge you must last this long
+    constexpr int kSoonCrash = 24;     // "soon": crash within this, or before your usual next click
+    constexpr int kEdgeHold = 12, kEdgeHoldFar = 8;   // longest wait, crash soon / further off
+    constexpr int kEdgeGain = 12, kEdgeGainFar = 24;  // ticks a move must win
+    constexpr int kRhythmSpare = 8;    // your click lasts this much past your usual next one: leave it
     constexpr long long kWaveSoftUs = 20000, kWaveHardUs = 30000; // wave look-ahead time limits
     constexpr int kDpHorizon = 30;   // exact search: ticks to live after the input
-    constexpr size_t kDpCap = 16;
+    constexpr size_t kDpCap = 16;    // exact search: different paths kept per tick
     constexpr int kReachH = 96;       // reach search: ticks to stay alive after the window (0.4 s)
-    constexpr size_t kReachCap = 48;  // reach search: different paths kept per tick    // exact search: different paths kept per tick
+    constexpr size_t kReachCap = 48;  // reach search: different paths kept per tick
 
     struct OneGo { int first = -1; int width = 0; bool tight = false; };
 
@@ -770,12 +800,15 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
 
     void decideInner(int idx, PlayerObject* p, bool target) {
         if (target) {
+            g_clicks.add(g_tick);
             if (p->m_isDart && !onDashOrb(p)) return decideWave(idx, p, true);
             return decideCube(idx, p);
         }
+        g_clicks.add(g_tick);
         if (p->m_isDashing) return decideDashRelease(idx, p);
+        if (p->m_isDart) return decideWave(idx, p, false);
         if (!releaseMatters(p)) return send(idx, false); // never holds longer than you here
-        decideWave(idx, p, false);
+        decideRelease(idx, p, false);
     }
 
     // ---- dash orb: letting go ----------------------------------------------------
@@ -828,6 +861,22 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         // nothing at all), then your own timing.
         auto plain = e.trace(0, e.startHeld, maxD + look::kNoEffectTicks + 1).pos;
         int yellow = -1;
+        // v2.2.0: a press in the air that does nothing until it reaches an orb
+        // waits until it reaches the orb. Keep holding and nothing changes
+        // (the orb fires on the same tick); let go early, a quick tap, and
+        // the click still hits the orb instead of being lost before it.
+        auto go = [&](int d, int fire) {
+            int at = fire; // pressed just before the tick the orb fires on
+            if (!tap && at > d + 1 && at <= maxD && fire - d <= kOrbTap && !sim::overBudget() &&
+                e.inputChangesNothing(d, true, false, plain, fire - d) && e.orbFireTick(at, 1) == fire) {
+                ++g_tally.orbTaps;
+                note(fmt::format("{} press held {} tick(s): there's an orb {} ticks ahead and the click does nothing before it, so a tap can't miss it",
+                    modeName(p), at, fire));
+                return hold(idx, true, at, false);
+            }
+            if (d > 0) return hold(idx, true, d, true);
+            send(idx, true);
+        };
         std::string orbs = debugGraph() ? orbsTouching(p) : std::string();
         // v2.1.26: on an orb too (green orb, Dec 16), a click that would kill
         // you is held to the first tick you can be saved from. v2.1.25 sent
@@ -851,14 +900,14 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                     if (debugGraph() && !orbs.empty() && !sim::overBudget()) {
                         int hold = e.room(0, true, false), tp = e.room(0, true, true);
                         auto s = [](int r) { return r == kSurvived ? std::string("the whole look-ahead") : fmt::format("{} ticks", r); };
-                        note(fmt::format("{} press on {} sent now: you can be saved from it (holding on lasts {}, a tap {}; you were at {:.0f},{:.0f})",
+                        note(fmt::format("{} press on {} is fine now: you can be saved from it (holding on lasts {}, a tap {}; you were at {:.0f},{:.0f})",
                             modeName(p), orbs, s(hold), s(tp), p->getPositionX(), p->getPositionY()));
                     }
-                    return send(idx, true);
+                    return go(0, fire);
                 }
                 note(fmt::format("{} press held {} tick(s): first tick you can be saved from{}", modeName(p), d,
                     orbs.empty() ? std::string() : " (on " + orbs + ")"));
-                return hold(idx, true, d, true);
+                return go(d, fire);
             }
             if (r == Res::Unknown) {
                 if (d == 0) {
@@ -932,243 +981,127 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         }
     }
 
-    // ---- wave rule: the survival graph ------------------------------------------
+    // ---- wave ----------------------------------------------------------------------
+    // v2.2.0, one rule instead of six. A wave input is worth moving only if
+    // that makes your *next* click easier. For each tick in the window the
+    // look-ahead counts how many ticks your next click could land on and
+    // still find a way on (Engine::nextClick). Ten are plenty for a person,
+    // so then your timing goes through; with fewer, the input waits for the
+    // first tick that leaves enough. The second rule catches an input that is
+    // a few ticks early for a gap.
+    //
+    // The rules before this (v2.1.20 to v2.1.62) compared how long you'd last
+    // with NO next click. In a roomy corridor that is always longest right
+    // before the far wall, so the mod kept dragging your clicks there:
+    // offline (tests/play.cpp) a player who clears a roomy spam corridor 63%
+    // of the time without the mod cleared it 11% with it.
+    struct WavePick {
+        int at = 0;                     // ticks to wait, 0 = your timing
+        std::string why;
+        std::vector<int> rooms, counts; // per tick, -2 = not worked out, -1 = out of time
+        WaveCase kind = WaveSent;
+    };
+    WavePick pickWave(look::Engine& e, bool target, int usual, int window) {
+        WavePick w;
+        char const* what = target ? "press" : "release";
+        int const need = usual > 0 ? std::clamp(usual * 6 / 10, 8, kNextNeed) : kNextNeed;
+        auto known = [](std::vector<int>& v, int d, auto&& f) {
+            if (static_cast<int>(v.size()) <= d) v.resize(d + 1, -2);
+            if (v[d] == -2) v[d] = sim::overBudget() ? -1 : f();
+            return v[d];
+        };
+        auto room = [&](int d) { return known(w.rooms, d, [&] { return e.room(d, target); }); };
+        auto count = [&](int d) { return known(w.counts, d, [&] { return e.nextClick(d, target, kNextSoonest, need, kNextEnough); }); };
+        auto done = [&](int at, WaveCase t, std::string why) { w.at = at; w.kind = t; w.why = std::move(why); return w; };
+
+        int const room0 = room(0);
+        if (room0 == kSurvived) return done(0, WaveSent, "it gets through on its own");
+        int const c0 = room0 < 0 ? -1 : count(0);
+        if (c0 < 0) return done(0, WaveUnsure, "the look-ahead ran out of time");
+        int const W = std::min({window, e.baseEnd, kWaveMostHold});
+
+        // 1. Hardly any next click would save you: wait for the first tick
+        //    that leaves enough of them, or the one that leaves the most.
+        if (c0 < kNextEnough) {
+            int best = 0;
+            for (int d = 1; d <= W; ++d) {
+                int c = count(d);
+                if (c < 0) break;
+                if (c > w.counts[best]) best = d;
+                if (c >= kNextEnough) break;
+            }
+            int const cb = w.counts[best];
+            if (best > 0 && cb >= c0 + kNextGain)
+                return done(best, WaveFew, fmt::format("from now only {} ticks work for your next click, from then on {}{} (crash in {} without one)",
+                    c0, cb, cb >= kNextEnough ? "+" : "", room0));
+            // Clicked very early for one long hold (Nathan's wave test 1):
+            // further out, only a tick that gets through on its own counts.
+            for (int d = W + 1; d <= std::min(window, e.baseEnd) && !sim::overBudget(); ++d)
+                if (room(d) == kSurvived)
+                    return done(d, WaveOneGo, fmt::format("one {} from then on gets through, now you'd crash in {} ticks", what, room0));
+        }
+
+        // 2. A bit early for a gap: a few ticks later the input gets past an
+        //    edge that it runs into now. Past an edge means the crash jumps
+        //    further away from one tick to the next. Along a flat wall it only
+        //    creeps, and there waiting buys nothing: that was what dragged
+        //    spam clicks to the far wall. Not when you have a rhythm and this
+        //    click lasts past your next one anyway.
+        if (room0 <= kEdgeNear && (usual == 0 || room0 < usual + kRhythmSpare)) {
+            // The sooner the crash, the more a move is worth.
+            bool const soon = room0 < std::max(usual, kSoonCrash);
+            int const most = std::min(W, soon ? kEdgeHold : kEdgeHoldFar);
+            int const gain = soon ? kEdgeGain : kEdgeGainFar;
+            for (int d = 1; d <= most; ++d) {
+                int a = room(d - 1), c = room(d);
+                if (a < 0 || c < 0 || a == kSurvived) break;
+                if (c != kSurvived && (c < a + kEdgeJump || c < room0 + gain || c < kEdgeRoom)) continue;
+                int n = count(d);
+                if (n < 0) break;
+                if (n >= c0) return done(d, WaveEdge, fmt::format("it runs into an edge in {} ticks, from then on it gets past it", room0));
+            }
+        }
+        return done(0, WaveSent, fmt::format("your next click has {}{} ticks to work with (crash in {} without one)",
+            c0, c0 >= kNextEnough ? "+" : "", room0));
+    }
+
     void decideWave(int idx, PlayerObject* p, bool target) {
         auto& b = g_buf[idx];
         char const* what = target ? "press" : "release";
-        int window = windowTicks();
-        bool wave = p->m_isDart;
-        int fullWindow = window;
-        if (wave) {
-            window = std::min(window, kWaveMaxHold);
-            sim::startClock(kWaveSoftUs, kWaveHardUs);
-        } else {
-            sim::startClock(kDecideSoftUs, kDecideHardUs);
-        }
-        look::Engine e(this, p, b.gdHeld, (wave ? fullWindow : window) + kTightGap + 1, horizonFor(p));
+        int const window = windowTicks(), usual = g_clicks.usual();
+        sim::startClock(kWaveSoftUs, kWaveHardUs);
+        look::Engine e(this, p, b.gdHeld, window, kWaveLook);
         if (!e.ok) return send(idx, target);
+        WavePick w = pickWave(e, target, usual, window);
+        ++g_tally.wave[w.kind];
+        if (verboseLog()) {
+            std::string rs, cs;
+            for (int r : w.rooms) rs += r == -2 ? "- " : r < 0 ? "? " : r == kSurvived ? "S " : fmt::format("{} ", r);
+            for (int c : w.counts) cs += c == -2 ? "- " : c < 0 ? "? " : fmt::format("{} ", c);
+            plog::info("PIB V: tick {} {} at {:.1f},{:.1f} speed {:.2f} size {:.2f} usual gap {} window {} baseEnd {} took {} us; room[d]= {}| next click ticks[d]= {}",
+                g_tick, what, p->getPositionX(), p->getPositionY(), p->m_playerSpeed, p->m_vehicleSize, usual, window, e.baseEnd,
+                sim::elapsedUs(), rs, cs);
+        }
+        note(w.at > 0 ? fmt::format("wave {} held {} tick(s): {}", what, w.at, w.why) : fmt::format("wave {} sent now: {}", what, w.why));
+        for (int r : w.rooms) g_decRooms.push_back(std::max(r, 0));
+        if (w.at > 0) hold(idx, target, w.at, false); else send(idx, target);
+    }
 
+    // ---- ship and robot: letting go ------------------------------------------------
+    void decideRelease(int idx, PlayerObject* p, bool target) {
+        auto& b = g_buf[idx];
+        char const* what = target ? "press" : "release";
+        int window = windowTicks();
+        sim::startClock(kDecideSoftUs, kDecideHardUs);
+        look::Engine e(this, p, b.gdHeld, window + kTightGap + 1, horizonFor(p));
+        if (!e.ok) return send(idx, target);
         int room0 = e.room(0, target);
-        // v2.1.37: optional detailed record of this wave decision for offline
-        // analysis (Settings > Verbose Log). The look-ahead run for it is
-        // extra, so it only happens when the setting is on.
-        // v2.1.51 rhythm veto (Nathan: the mod "fights" him in spam entry,
-        // slow up/down and curves; 3-0 vote after replaying ~1700 logged
-        // holds from 12 logs). A click that would last until your usual next
-        // click anyway (by 8 ticks) is never held: usual = median of your last 3 gaps
-        // when they are fairly even (longest <= 3x shortest + 2), or the
-        // average of 2 gaps that are both <= 30 ticks and within 40% of each
-        // other (a spam starting). +3 ticks of margin. Holds that save you
-        // (sending now would crash before that click) still happen. Replay:
-        // 18 of ~770 needed holds lost, ~400 unneeded holds dropped; older
-        // logs: 3 of 202 lost. Settings > Spam Rules off = old rules.
-        {
-            static std::vector<int> inTicks;
-            if (!inTicks.empty() && g_tick < inTicks.back()) inTicks.clear();
-            inTicks.push_back(g_tick);
-            while (inTicks.size() > 4) inTicks.erase(inTicks.begin());
-            int usual = -1;
-            if (inTicks.size() == 4) {
-                int g0 = inTicks[1] - inTicks[0], g1 = inTicks[2] - inTicks[1], g2 = inTicks[3] - inTicks[2];
-                int lo = std::min({g0, g1, g2}), hi = std::max({g0, g1, g2});
-                if (lo > 0 && hi <= 3 * lo + 2) usual = std::max(std::min(g0, g1), std::min(std::max(g0, g1), g2));
-            }
-            if (usual < 0 && inTicks.size() >= 3) {
-                int g1 = inTicks[inTicks.size() - 2] - inTicks[inTicks.size() - 3];
-                int g2 = inTicks[inTicks.size() - 1] - inTicks[inTicks.size() - 2];
-                int hi = std::max(g1, g2), lo = std::min(g1, g2);
-                if (lo > 0 && hi <= 30 && hi - lo <= hi * 4 / 10) usual = (g1 + g2) / 2;
-            }
-            if (wave && spamRules() && usual > 0 && room0 >= 0 && room0 != kSurvived) {
-                ++g_tally.spamDecisions;
-                if (room0 >= usual + 8) {
-                    ++g_tally.spamWouldHold;
-                    note(fmt::format("wave {} sent now: your usual gap is {} ticks and this click lasts {}, so your rhythm stays yours",
-                        what, usual, room0));
-                    if (verboseLog() && !sim::overBudget()) {
-                        // v2.1.54: vetoed decisions get a record too, so a replay can
-                        // count what a hold would have done.
-                        std::string rooms; std::vector<int> ri;
-                        int Wv = std::min(fullWindow, e.baseEnd);
-                        for (int d = 0; d <= Wv && d < 64; ++d) {
-                            int r = e.room(d, target);
-                            ri.push_back(r < 0 ? 0 : r);
-                            rooms += r < 0 ? "?" : r == kSurvived ? "S" : fmt::format("{}", r);
-                            rooms += ' ';
-                            if (sim::overBudget()) break;
-                        }
-                        g_decRooms = ri; g_decReach.clear();
-                        plog::info("PIB V(veto): tick {} {} at {:.1f},{:.1f} usual {} window {} baseEnd {} room[d]= {}",
-                            g_tick, what, p->getPositionX(), p->getPositionY(), usual, fullWindow, e.baseEnd, rooms);
-                    }
-                    return send(idx, target);
-                }
-            }
-        }
-        // v2.1.41: the verbose line reuses the dead-end search the decision
-        // runs anyway (v2.1.40's log showed the separate search cost 10 ms a
-        // line); it is written when this function returns.
-        struct VLog {
-            std::string head;
-            std::vector<Res> rc;
-            std::vector<int> roomsI;
-            bool on = false;
-            ~VLog() {
-                if (!on) return;
-                std::string reachs;
-                for (auto r : rc) reachs += r == Res::Yes ? 'Y' : r == Res::No ? 'N' : '?';
-                g_decRooms = roomsI; g_decReach = reachs;
-                plog::info("{}| reach[d]= {}", head, reachs.empty() ? "-" : reachs);
-            }
-        } vlog;
-        if (wave && verboseLog() && !sim::overBudget()) {
-            auto vT0 = std::chrono::steady_clock::now();
-            int Wv = std::min(fullWindow, e.baseEnd);
-            std::string rooms;
-            for (int d = 0; d <= Wv && d < 64; ++d) {
-                int r = e.room(d, target);
-                vlog.roomsI.push_back(r < 0 ? 0 : r);
-                rooms += r < 0 ? "?" : r == kSurvived ? "S" : fmt::format("{}", r);
-                rooms += ' ';
-                if (sim::overBudget()) break;
-            }
-            vlog.head = fmt::format("PIB V: tick {} {} at {:.1f},{:.1f} yvel {:.2f} speed {:.2f} size {:.2f} held {} window {} baseEnd {} room[d]= {}",
-                g_tick, target ? "press" : "release", p->getPositionX(), p->getPositionY(), p->m_yVelocity, p->m_playerSpeed,
-                p->m_vehicleSize, b.gdHeld, fullWindow, e.baseEnd, rooms);
-            vlog.on = true;
-            plog::addExtra(static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - vT0).count()));
-            sim::startClock(kWaveSoftUs, kWaveHardUs);
-        }
-        // The wave rules below don't use the heuristic follow-up search for
-        // "now" (it can eat most of the time budget before the scan starts,
-        // v2.1.25): survive-on-its-own is all they need.
-        Res s0 = wave ? (room0 == kSurvived ? Res::Yes : Res::No) : e.savable(0, target);
+        Res s0 = e.savable(0, target);
         if (room0 < 0 || s0 == Res::Unknown) {
             note(fmt::format("{} {} sent now (look-ahead ran out of time)", modeName(p), what));
             return send(idx, target);
         }
         if (s0 == Res::Yes && room0 == kSurvived) return send(idx, target); // gets through on its own: your timing
-        if (wave) {
-            // v2.1.28 (Nathan, Dénouement): an input can survive the next
-            // stretch and still lead into a dead end at the gap after it,
-            // where only one timing reaches the next clicks. If no way of
-            // clicking after your input stays alive for 0.4 s past the
-            // window, but an input a little later does, the input waits for
-            // the first such tick. Proven both ways: "dead end" only counts
-            // when no path was thrown away.
-            {
-                std::vector<Res> rc;
-                int deadAt = -1;
-                int W = std::min(fullWindow, e.baseEnd);
-                if (room0 != kSurvived && e.reach(target, W, kReachH, kReachCap, true, rc, &deadAt) && !rc.empty()) {
-                    if (vlog.on) vlog.rc = rc;
-                    if (rc[0] == Res::No) {
-                        int at = -1;
-                        for (int d = 1; d < static_cast<int>(rc.size()); ++d) if (rc[d] == Res::Yes) { at = d; break; }
-                        // v2.1.39 (Nathan: held to a "safe" tick and died):
-                        // the first tick with a way through can still die
-                        // one tick later unless the next click is perfect
-                        // (room 1 at 2454 vs 19 one tick on). Among the
-                        // ticks with a way through, take the one that
-                        // lasts longest on its own; the earliest on ties.
-                        if (at > 0) {
-                            int bestR = e.room(at, target);
-                            for (int d = at + 1; d < static_cast<int>(rc.size()) && !sim::overBudget(); ++d) {
-                                if (rc[d] != Res::Yes) continue;
-                                int r = e.room(d, target);
-                                if (r >= 0 && bestR != kSurvived && (r == kSurvived || r > bestR + 2)) { bestR = r; at = d; }
-                            }
-                        }
-                        if (at > 0) {
-                            ++g_tally.reachHeld;
-                            note(fmt::format("wave {} held {} tick(s): from now every way on dies within {} ticks; from then on there's a way through",
-                                what, at, deadAt));
-                            return hold(idx, target, at, false);
-                        }
-                        ++g_tally.reachDoomed;
-                        note(fmt::format("wave {}: no tick in {} leads anywhere (every way on dies within {} ticks); rules below decide", what, W, deadAt));
-                    }
-                } else if (room0 != kSurvived) {
-                    ++g_tally.reachUnsure;
-                }
-            }
-            // v2.1.21, Nathan's "wave test 1" goal: click early, hold all the
-            // way, and survive. If your input now crashes soon (holding on),
-            // the first tick in the Buffer Window where one input and no
-            // more gets through the whole look-ahead is the tick it goes on.
-            // That's proven (it simulates holding all the way), so it may use
-            // the whole window.
-            std::vector<int> sl;
-            bool slDone = false, slOk = false;
-            auto countRoom = [&]() {
-                if (!slDone) { slOk = e.slack(target, window, kSlackH, kSlackCap, sl) && !sl.empty(); slDone = true; }
-                return slOk;
-            };
-            // Far-off crash: only look for a better tick when the stretch is
-            // tight (few different paths survive), not in open space.
-            bool closeCrash = room0 != kSurvived && room0 <= kOneGoNear;
-            bool tight = room0 != kSurvived && !closeCrash && countRoom();
-            if (closeCrash || tight) {
-                // First tick where one input and nothing else lives through
-                // the whole look-ahead; failing that, the tick where a single
-                // held input lasts longest, if that's a long time (the end of
-                // a tight stretch often comes before the look-ahead's end:
-                // v2.1.22 found no tick on wave test 1 for that reason).
-                int found = -1, bestD = -1, bestRoom = room0, scanned = 0;
-                bool cutShort = false;
-                for (int d = 1; d <= std::min(fullWindow, e.baseEnd); ++d) {
-                    if (sim::overBudget()) { cutShort = true; break; }
-                    int r = e.room(d, target);
-                    if (r < 0) { cutShort = true; break; }
-                    scanned = d;
-                    if (r == kSurvived) { found = d; break; }
-                    if (r > bestRoom) { bestRoom = r; bestD = d; }
-                }
-                bool longHold = found < 0 && bestD > 0 && bestRoom >= kLongHold && bestRoom >= room0 + kLongGain;
-                if (found > 0 || longHold) {
-                    int at = found > 0 ? found : bestD;
-                    ++g_tally.oneGoHeld;
-                    note(fmt::format("wave {} held {} tick(s): one input from then on lasts {}, from now only {}",
-                        what, at, found > 0 ? std::string("the whole look-ahead") : fmt::format("{} ticks", bestRoom), room0));
-                    return hold(idx, target, at, false);
-                }
-                std::string killer;
-                if (room0 != kSurvived && !sim::overBudget()) {
-                    e.trace(0, target, e.horizon);
-                    killer = deathInfo();
-                }
-                note(fmt::format("wave {}: no tick in {} ticks lasts long enough (now {}, best {} at +{}){}{}",
-                    what, std::min(fullWindow, e.baseEnd), room0, bestRoom, bestD,
-                    cutShort ? fmt::format(" [ran out of time after {} of them, {} us]", scanned, sim::elapsedUs()) : std::string(), killer));
-            }
-            // v2.1.20 (replaces the older wave rules): compare how much room
-            // each timing in the window leaves you. Hold your input only to
-            // a tick that clearly leaves more room; in open space (too many
-            // paths to count) or when unsure, your timing wins.
-            if (room0 != kSurvived && room0 > window + kSlackH && !tight) {
-                ++g_tally.slackFar;
-                note(fmt::format("wave {} sent now: your click crashes {} ticks away and the stretch is open", what, room0));
-                return send(idx, target);
-            }
-            if (!countRoom()) {
-                ++g_tally.slackUnsure;
-                note(fmt::format("wave {} sent now: can't count your room (open space or out of time)", what));
-                return send(idx, target);
-            }
-            int bestD = 0;
-            for (int d = 1; d < static_cast<int>(sl.size()); ++d)
-                if (sl[d] > sl[bestD]) bestD = d;
-            int s0n = sl[0], best = sl[bestD];
-            bool clearly = best > s0n && (best - s0n >= 2 || s0n == 0) && (s0n == 0 || 2 * best >= 3 * s0n);
-            if (bestD == 0 || !clearly) {
-                ++g_tally.slackSent;
-                note(fmt::format("wave {} sent now: room now {} (best {} at +{})", what, s0n, best, bestD));
-                return send(idx, target);
-            }
-            ++g_tally.slackHeld;
-            note(fmt::format("wave {} held {} tick(s): room {} now, {} then", what, bestD, s0n, best));
-            return hold(idx, target, bestD, false);
-        }
         if (s0 == Res::No && room0 != kSurvived && room0 > kTrustedDoom) {
             ++g_tally.doomedFar;
             note(fmt::format("{} {} sent now: the crash is {} ticks away, too far to be sure nothing saves you", modeName(p), what, room0));
@@ -1250,6 +1183,12 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 return send(idx, target);
             }
         }
+
+        // v2.2.0: not in ship. There you always steer again a moment later, so
+        // "gets through on its own" says nothing, and moving releases for it
+        // got in the way in tight tunnels (offline: 23% of runs through
+        // without the mod, 15% with it; without this rule 23%).
+        if (p->m_isShip) return send(idx, target);
 
         // Dark green: survives only with more inputs soon.
         int scanEnd = std::min(maxD + kTightGap + 1, e.baseEnd);
@@ -1632,12 +1571,11 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 auto isGreen = [&](int d) { return gc.green.count(g_tick + d) > 0; };
                 auto isOrange = [&](int d) { auto c = colorAt(d); return c.r == 1.f && c.g == 0.55f; };
                 auto isYellow = [&](int d) { auto c = colorAt(d); return c.r == 1.f && c.g == 0.85f; };
-                if (p->m_isDart && target && !onDashOrb(p)) {
-                    ring = 0;
-                    auto r0 = gc.room.find(g_tick);
-                    if (!isGreen(0) && r0 != gc.room.end() && r0->second <= kOneGoNear) {
-                        for (int d = 1; d <= n; ++d) if (isGreen(d)) { ring = d; break; }
-                    }
+                if (p->m_isDart && !onDashOrb(p)) {
+                    // exactly what decideWave would do with an input made now
+                    sim::startClock(kDebugUs, kDebugUs + 1000);
+                    e.horizon = kWaveLook;
+                    ring = pickWave(e, target, g_clicks.usualIf(g_tick), window).at;
                 } else if (cubeLike(p) && target) {
                     for (int d = 0; d <= n && ring < 0; ++d) if (isGreen(d) || isOrange(d)) ring = d;
                     for (int d = 0; d <= n && ring < 0; ++d) if (isYellow(d)) ring = d;
@@ -1869,7 +1807,7 @@ class $modify(PIBPlayLayer, PlayLayer) {
         if (g_doomUntil >= 0) { ++g_tally.doomedDied; g_doomUntil = -1; }
         flushTally(true);
         clearState();
-        g_decNote.clear(); g_decRooms.clear(); g_decReach.clear();
+        g_decNote.clear(); g_decRooms.clear();
         PlayLayer::resetLevel();
         g_resetTick = g_tick;
     }
@@ -1900,6 +1838,7 @@ class $modify(PIBEditorLayer, LevelEditorLayer) {
     }
 };
 
+#ifndef PIB_OFFLINE // tests/ play the mod without menus
 // ---- toggle overlay -------------------------------------------------------------
 // Short top-left text, e.g. "PIB: Enabled | 16 ticks = 66.7 ms".
 namespace {
@@ -1962,3 +1901,4 @@ $on_mod(Loaded) {
         return false;
     }).leak();
 }
+#endif

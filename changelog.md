@@ -1,3 +1,12 @@
+# v2.2.0
+- Wave: one new rule instead of the old six. The old ones compared how long you'd last with no next click, which is always longest right before the far wall, so in roomy corridors, spam and slow curves they dragged your clicks there. Now a click or release is moved only if that makes your next click easier: when hardly any next click could save you, or when you're a few ticks early for a gap. Everything else goes through as you played it.
+- Orbs: a quick tap a little before an orb now waits until you reach it, instead of being lost on the way. If you keep holding, nothing changes.
+- Ship: letting go is moved only when it would kill you. The tight-gap rule moved releases by a tick or two in narrow tunnels and made them harder.
+- Decisions in wave are much quicker, so there's less chance of a hitch on a click.
+- Debug Graph: in wave, the white ring now shows the mod's real decision, for releases too.
+- The Rhythm Veto (wave) setting is gone. The new rule covers it.
+- New offline test game (`tests/`) that plays the mod's real code.
+
 # v2.1.29
 - Green orb (Nathan's v2.1.28 log: both deaths at the green orb level came from clicking early, before the orb). A held click fires the first orb it runs into (cube, ball, robot, spider). The look-ahead still judged that click "savable" by letting go before the orb and clicking it again at the perfect moment, which you don't do while buffering, so it went through and the orb fired at the wrong moment. Now a press you keep holding into an orb is judged with the orb firing where it would, and only clicks after that count. If it would kill you there, it waits for the first tick that doesn't (the same in the per-tick re-checks and on the Debug Graph). If the look-ahead runs out of time on such a press, it moves only to a tick where it gets through the whole look-ahead on its own, instead of going through at once.
 - Cube-like press decisions get 8 ms instead of 5 ms (one of the two green orb deaths was a time-out).

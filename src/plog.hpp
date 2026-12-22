@@ -51,6 +51,10 @@ namespace plog {
     }
 
     inline void push(bool warn, std::string&& text, bool urgent) {
+#ifdef PIB_OFFLINE
+        if (testgame::log) testgame::log(text);
+        return;
+#endif
         auto& s = st();
         std::lock_guard<std::mutex> lk(s.m);
         if (!s.started) { s.started = true; std::thread(writer).detach(); }
