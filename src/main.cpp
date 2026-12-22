@@ -36,7 +36,12 @@
 //   GJBaseGameLayer::collisionCheckObjects what the hidden player may touch
 //   EnhancedGameObject / RingObject        the hidden player's touches don't use or
 //                                          light up orbs and pads
-//   PlayerObject effects                   the hidden player draws nothing
+//   canBeActivatedByPlayer, teleportPlayer, playerTouchedTrigger
+//                                          portals for the hidden player, without
+//                                          using them up or moving your camera
+//   gameEventTriggered, lightningFlash, toggleGlitter
+//                                          nothing visible, no triggers set off
+//   PlayerObject effects, icon and art     the hidden player draws nothing
 //   PlayLayer / LevelEditorLayer           the hidden player's deaths, resets
 // ---------------------------------------------------------------------------
 
@@ -1262,7 +1267,16 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         GJBaseGameLayer::spawnGroup(group, ordered, delay, remapKeys, triggerID, controlID);
     }
     void playerTouchedTrigger(PlayerObject* player, EffectGameObject* object) {
-        if (sim::hiddenBusy > 0) return;
+        if (sim::hiddenBusy > 0) {
+            // Of the triggers you can touch, only speed portals change how you move.
+            if (object && object->m_isTouchTriggered && sim::isSim(player) && !sim::wasUsed(object)) {
+                if (float v = sim::speedOf(object); v > 0.f) {
+                    sim::pendingSpeed = v;
+                    if (!object->m_isMultiTriggered) sim::used.push_back(object);
+                }
+            }
+            return;
+        }
         GJBaseGameLayer::playerTouchedTrigger(player, object);
     }
 
@@ -1278,18 +1292,45 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         for (int i = 0; i < n; ++i) {
             auto* o = (*objects)[i];
             if (!o) continue;
-            switch (sim::classify(o)) {
-                case sim::Kind::Keep:
-                    keep.push_back(o);
-                    if (sim::collect && sim::isObstacle(o)) sim::seen.insert(o);
-                    break;
-                case sim::Kind::Stop:
-                    if (rect.intersectsRect(o->getObjectRect())) sim::unknown = true;
-                    break;
-                case sim::Kind::Ignore: break;
-            }
+            if (sim::classify(o) != sim::Kind::Keep) continue;
+            keep.push_back(o);
+            if (sim::collect && sim::isObstacle(o)) sim::seen.insert(o);
+            if (o->m_objectType != GameObjectType::TeleportPortal) continue;
+            // The game stops here when a teleport portal moves you: what's
+            // left at the old spot can't touch you any more.
+            GJBaseGameLayer::collisionCheckObjects(player, &keep, static_cast<int>(keep.size()), dt);
+            keep.clear();
+            if (sim::teleported) return;
         }
-        GJBaseGameLayer::collisionCheckObjects(player, &keep, static_cast<int>(keep.size()), dt);
+        if (!keep.empty()) GJBaseGameLayer::collisionCheckObjects(player, &keep, static_cast<int>(keep.size()), dt);
+    }
+
+    // The game asks this about every portal and pad a player overlaps, then
+    // applies it with all its effects. For the hidden player the answer to
+    // portals is always no, and sim::usePortal does it out of sight.
+    bool canBeActivatedByPlayer(PlayerObject* player, EffectGameObject* object) {
+        if (!sim::isSim(player)) return GJBaseGameLayer::canBeActivatedByPlayer(player, object);
+        if (!object || !sim::canActivate(object)) return false;
+        if (!sim::isPortal(object)) return true;
+        sim::usePortal(object);
+        return false;
+    }
+
+    // Teleport orbs call this from the player's jump.
+    void teleportPlayer(TeleportPortalObject* object, PlayerObject* player) {
+        if (sim::isSim(player)) { if (object) sim::teleport(object); return; }
+        GJBaseGameLayer::teleportPlayer(object, player);
+    }
+
+    // Landings, flips and orbs of the hidden player must not set off the
+    // level's event triggers, and it draws no lightning.
+    void gameEventTriggered(GJGameEvent event, int material, int playerID) {
+        if (sim::hiddenBusy > 0) return;
+        GJBaseGameLayer::gameEventTriggered(event, material, playerID);
+    }
+    void lightningFlash(CCPoint from, CCPoint to, ccColor3B color, float lineWidth, float duration, int displacement, bool flash, float opacity) {
+        if (sim::hiddenBusy > 0) return;
+        GJBaseGameLayer::lightningFlash(from, to, color, lineWidth, duration, displacement, flash, opacity);
     }
 
     // ---- once per physics tick -----------------------------------------------------
@@ -1782,6 +1823,22 @@ class $modify(PIBPlayer, PlayerObject) {
         if (sim::isSim(this)) return;
         PlayerObject::spawnDualCircle();
     }
+
+    // Portals change the icon. Nobody sees the hidden player's, and looking
+    // up the pictures costs more than moving it does.
+#define PIB_NO_ART(name) void name() { if (!sim::isSim(this)) PlayerObject::name(); }
+#define PIB_NO_FRAME(name) void name(int frame) { if (!sim::isSim(this)) PlayerObject::name(frame); }
+    PIB_NO_ART(updatePlayerArt)
+    PIB_NO_ART(updateDashArt)
+    PIB_NO_ART(updatePlayerGlow)
+    PIB_NO_FRAME(updatePlayerShipFrame)
+    PIB_NO_FRAME(updatePlayerJetpackFrame)
+    PIB_NO_FRAME(updatePlayerBirdFrame)
+    PIB_NO_FRAME(updatePlayerRollFrame)
+    PIB_NO_FRAME(updatePlayerDartFrame)
+    PIB_NO_FRAME(updatePlayerSwingFrame)
+#undef PIB_NO_ART
+#undef PIB_NO_FRAME
 };
 
 namespace {
@@ -1795,6 +1852,13 @@ namespace {
 }
 
 class $modify(PIBPlayLayer, PlayLayer) {
+    // Loading the hidden player in a flying mode turns the level's flying
+    // sparkles on, also when you're not flying.
+    void toggleGlitter(bool visible) {
+        if (sim::hiddenBusy > 0) return;
+        PlayLayer::toggleGlitter(visible);
+    }
+
     void destroyPlayer(PlayerObject* player, GameObject* object) {
         if (sim::running && player == sim::player) {
             if (!sim::died) {

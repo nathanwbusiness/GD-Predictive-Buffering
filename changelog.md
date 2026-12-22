@@ -1,3 +1,7 @@
+# v2.3.0
+- The look-ahead now goes through portals. Before, it stopped at the first one and assumed everything behind it was fine, so clicks right before a transition were judged blind. The hidden player now changes game mode, gravity, size and speed, and takes teleport portals and orbs, using the game's own code.
+- It still stops at dual portals, teleports with a random target, and dash orbs that a teleport turns.
+
 # v2.2.1
 - Wave, early clicks into gaps (start of Denouement): the mod now waits for the opening ahead instead of a nearer spot that only looked safer, and it no longer skips the only tick that works because it lasts a little less than usual.
 - If your last few wave inputs needed holding, the mod knows you're clicking early and looks a bit further ahead for a gap. Not in spam.

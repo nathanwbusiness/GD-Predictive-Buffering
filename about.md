@@ -31,4 +31,6 @@ The mod never presses or lets go for you. It only moves an input you made, and o
 - **Buffer Window**: how far an input may be moved, in physics ticks (240 per second, the same on every PC). The time it covers is shown under the name. Default 16 ticks (about 67 ms), up to 120 ticks (half a second).
 - **Debug Graph**: dots along your upcoming path, one per tick in the window. Green: hold from there and you live. Orange: you live only with more clicks. Red: dead whatever you do. Yellow: the click changes nothing. The white ring is where the mod would send a click you make now.
 
+The look-ahead goes through mode, gravity, size, speed and teleport portals. It stops at dual portals.
+
 Platformer levels, and dual mode where one button moves both players, are left alone.

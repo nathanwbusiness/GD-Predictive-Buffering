@@ -77,7 +77,7 @@ namespace sim {
     inline int hiddenBusy = 0;
     struct HiddenScope { HiddenScope() { ++hiddenBusy; } ~HiddenScope() { --hiddenBusy; } };
     inline bool died = false;
-    inline bool unknown = false;       // touched something we don't simulate (portal, coin...)
+    inline bool unknown = false;       // touched something we don't simulate (dual portal, random teleport)
     inline float stepDt = 0.25f;       // overwritten with the game's real step size
     inline PlayerObject* source = nullptr; // the real player being simulated
     inline std::vector<GameObject*> used;  // orbs/pads the hidden player used
@@ -192,7 +192,8 @@ namespace sim {
     X(m_isSliding) X(m_isOnIce) X(m_isMoving) X(m_forcedSlideLeft) X(m_forcedSlideRight) \
     X(m_lastSlideLeft) X(m_slideSlopeAngle) X(m_lastRotation) X(m_platformerXVelocity) \
     X(m_holdingRight) X(m_holdingLeft) X(m_leftPressedFirst) X(m_platformXMove) \
-    X(m_hasPlatformMomentum) X(m_platformMomentum) X(m_platformRideTime)
+    X(m_hasPlatformMomentum) X(m_platformMomentum) X(m_platformRideTime) \
+    X(m_isOutOfBounds) X(m_fallStartY) X(m_isAccelerating) X(m_lastPortalPos) X(m_lastActivatedPortal)
 
     struct Extras {
 #define PIB_X_DECL(f) decltype(PlayerObject::f) f{};
@@ -238,6 +239,69 @@ namespace sim {
         p->m_totalTime += stepDt / 60.0; // seconds; stepDt is in 1/60 s units
     }
 
+    // ---- the level's side of a portal ---------------------------------------
+    // In ship, ball, UFO, wave, spider and swing the game keeps you between a
+    // floor and a ceiling. It works them out from three numbers it stores when
+    // you enter the mode. The hidden player has its own copy: they are lent to
+    // the game while the hidden player moves and put back right after.
+    struct World {
+        float height = 0.f;   // distance from floor to ceiling
+        float centerY = 0.f;  // halfway between them
+        bool free = false;    // free mode: no floor or ceiling
+        bool operator==(World const&) const = default;
+    };
+    inline World world;
+    struct WorldScope {
+        World real;
+        WorldScope() { real = swapIn(world); }
+        ~WorldScope() { swapIn(real); }
+        WorldScope(WorldScope const&) = delete;
+        WorldScope& operator=(WorldScope const&) = delete;
+        static World read() {
+            auto& g = owner->m_gameState;
+            return {g.m_lastModeHeight, g.m_flyCameraTargetY, g.m_isFreeMode};
+        }
+        static World swapIn(World const& w) {
+            World old = read();
+            auto& g = owner->m_gameState;
+            g.m_lastModeHeight = w.height;
+            g.m_flyCameraTargetY = w.centerY;
+            g.m_isFreeMode = w.free;
+            return old;
+        }
+    };
+
+    inline float pendingSpeed = 0.f;   // a speed portal counts from the next tick on
+    inline bool teleported = false;    // this tick
+    inline bool enteredWave = false;   // some path went through a wave portal
+
+    // Portals that can be used again and again fire once per touch: again
+    // only after a tick without contact.
+    struct Contact { int id; int tick; };
+    inline std::vector<Contact> contacts;
+
+    // ---- game modes ---------------------------------------------------------
+    inline GameObjectType modeOf(PlayerObject* p) {
+        return p->m_isShip ? GameObjectType::ShipPortal : p->m_isBird ? GameObjectType::UfoPortal
+             : p->m_isBall ? GameObjectType::BallPortal : p->m_isDart ? GameObjectType::WavePortal
+             : p->m_isRobot ? GameObjectType::RobotPortal : p->m_isSpider ? GameObjectType::SpiderPortal
+             : p->m_isSwing ? GameObjectType::SwingPortal : GameObjectType::CubePortal;
+    }
+    // The game's own mode switch (box size, speed halved, flags), no effects.
+    inline void setMode(PlayerObject* p, GameObjectType mode) {
+        p->switchedToMode(mode); // turns the other modes off
+        switch (mode) {
+            case GameObjectType::ShipPortal:   p->toggleFlyMode(true, true); break;
+            case GameObjectType::UfoPortal:    p->toggleBirdMode(true, true); break;
+            case GameObjectType::BallPortal:   p->toggleRollMode(true, true); break;
+            case GameObjectType::WavePortal:   p->toggleDartMode(true, true); break;
+            case GameObjectType::RobotPortal:  p->toggleRobotMode(true, true); break;
+            case GameObjectType::SpiderPortal: p->toggleSpiderMode(true, true); break;
+            case GameObjectType::SwingPortal:  p->toggleSwingMode(true, true); break;
+            default: break;
+        }
+    }
+
     inline void copyState(PlayerObject* real) {
         player->copyAttributes(real);
         player->m_isDead = false;
@@ -269,7 +333,19 @@ namespace sim {
         clearLogs(player);
     }
 
-    enum class Kind { Ignore, Keep, Stop };
+    enum class Kind { Ignore, Keep };
+
+    // The speed a speed portal sets, or 0 if it isn't one.
+    inline float speedOf(GameObject* o) {
+        switch (o->m_objectID) {
+            case 200: return 0.7f;
+            case 201: return 0.9f;
+            case 202: return 1.1f;
+            case 203: return 1.3f;
+            case 1334: return 1.6f;
+            default: return 0.f;
+        }
+    }
 
     inline Kind classify(GameObject* o) {
         switch (o->m_objectType) {
@@ -293,8 +369,8 @@ namespace sim {
             case GameObjectType::DashRing:
             case GameObjectType::GravityDashRing:
             case GameObjectType::SpiderOrb:
-                return Kind::Keep;
-
+            case GameObjectType::TeleportOrb:
+            // Portals: the game finds the overlap, usePortal() does the rest.
             case GameObjectType::InverseGravityPortal:
             case GameObjectType::NormalGravityPortal:
             case GameObjectType::GravityTogglePortal:
@@ -306,22 +382,179 @@ namespace sim {
             case GameObjectType::RobotPortal:
             case GameObjectType::SpiderPortal:
             case GameObjectType::SwingPortal:
-            case GameObjectType::InverseMirrorPortal:
-            case GameObjectType::NormalMirrorPortal:
             case GameObjectType::RegularSizePortal:
             case GameObjectType::MiniSizePortal:
             case GameObjectType::DualPortal:
             case GameObjectType::SoloPortal:
             case GameObjectType::TeleportPortal:
-            case GameObjectType::TeleportOrb:
-            case GameObjectType::SecretCoin:
-            case GameObjectType::UserCoin:
-            case GameObjectType::Collectible:
-                return Kind::Stop;
+                return Kind::Keep;
+
+            // Speed portals are triggers to the game. Everything else that
+            // sits there (other triggers, mirror portals, coins) changes
+            // nothing about how you move.
+            case GameObjectType::Modifier:
+                return speedOf(o) > 0.f ? Kind::Keep : Kind::Ignore;
 
             default:
                 return Kind::Ignore;
         }
+    }
+
+    // Would the game let the hidden player use this now? (canBeActivatedByPlayer,
+    // without its note in the real level state.)
+    inline bool canActivate(EnhancedGameObject* o) {
+        if (!o->canMultiActivate(player->m_isPlatformer)) return !o->hasBeenActivatedByPlayer(player);
+        for (auto& c : contacts) {
+            if (c.id != o->m_uniqueID) continue;
+            bool still = c.tick >= curTick - 1;
+            c.tick = curTick;
+            return !still;
+        }
+        contacts.push_back({o->m_uniqueID, curTick});
+        return true;
+    }
+
+    // Floor and ceiling of the mode a portal puts you in.
+    inline void enterMode(EffectGameObject* portal, GameObjectType mode) {
+        world.free = portal->m_cameraIsFreeMode;
+        float height = 0.f;
+        switch (mode) {
+            case GameObjectType::ShipPortal:
+            case GameObjectType::UfoPortal:
+            case GameObjectType::WavePortal:
+            case GameObjectType::SwingPortal:  height = 300.f; break;
+            case GameObjectType::BallPortal:   height = 240.f; break;
+            case GameObjectType::SpiderPortal: height = 270.f; break;
+            default: return; // cube and robot have no ceiling
+        }
+        if (world.free) return;
+        float low = portal->getStartPos().y - height * 0.5f;
+        if (!portal->m_cameraDisableGridSnap) low = std::floor(low / 30.f) * 30.f;
+        world.height = height;
+        world.centerY = std::max(90.f, low) + height * 0.5f;
+    }
+
+    // Teleport portals and orbs.
+    inline void teleport(TeleportPortalObject* o) {
+        auto* p = player;
+        p->m_wasTeleported = true;
+        GameObject* to = o->m_orangePortal;
+        float yOffset = o->m_orangePortal ? o->m_orangePortal->getStartPos().y - o->getStartPos().y : o->m_teleportYOffset;
+        if (!to && o->m_targetGroupID > 0) {
+            auto* group = owner->getGroup(o->m_targetGroupID);
+            int n = group ? static_cast<int>(group->count()) : 0;
+            if (n > 1) { unknown = true; return; } // the game picks one at random
+            if (n == 1) to = static_cast<GameObject*>(group->objectAtIndex(0));
+        }
+        if (to) {
+            CCPoint from = p->getPosition(), pos;
+            p->m_fallStartY = 0.f;
+            if (o->m_objectID == 747) pos = {from.x, o->getRealPosition().y + yOffset};
+            else pos = to->getRealPosition();
+            if (o->m_saveOffset) pos = pos + (from - o->getRealPosition());
+            if (o->m_ignoreX) pos.x = from.x;
+            if (o->m_ignoreY) pos.y = from.y;
+            p->setPosition(pos);
+            teleported = true;
+        }
+        if (o->m_gravityMode == 1) p->flipGravity(false, true);
+        else if (o->m_gravityMode == 2) p->flipGravity(true, true);
+        else if (o->m_gravityMode == 3) p->flipGravity(!p->m_isUpsideDown, true);
+
+        // Which way the exit faces, for the speed it gives you.
+        GameObject* face = to ? to : o;
+        float angle = 0.f;
+        if (to) {
+            int id = to->m_objectID;
+            angle = id == 38 || id == 747 || id == 749 || id == 2064 || id == 2902 ? 180.f : 90.f;
+        }
+        angle += (face->isFlipX() ? 180.f : 0.f) - face->getRotation();
+        if (to) {
+            p->m_lastPortalPos = to->getPosition();
+            p->m_lastActivatedPortal = to;
+            p->m_touchingGround = false;
+            p->m_lastGroundedPos = {0.f, 0.f};
+        }
+        if (o->m_redirectForceEnabled) {
+            p->redirectPlayerForce(angle, o->m_redirectForceMod, o->m_redirectForceMin, o->m_redirectForceMax);
+        } else if (o->m_staticForceEnabled) {
+            if (o->m_staticForce == 0.f && !o->m_staticForceAdditive) {
+                p->m_isAccelerating = false;
+                p->m_yVelocity = 0.0;
+            } else {
+                float rad = angle * 0.0174532925f;
+                double y = (p->m_isSideways ? std::cos(rad) : std::sin(rad)) * o->m_staticForce;
+                p->m_isAccelerating = true;
+                p->m_yVelocity = o->m_staticForceAdditive ? p->m_yVelocity + y : y;
+            }
+        }
+        if (o->m_snapGround) p->m_lastGroundedPos = p->getPosition();
+        if (o->m_redirectDash && p->m_isDashing) unknown = true; // a turned dash isn't followed
+    }
+
+    inline bool isPortal(GameObject* o) {
+        switch (o->m_objectType) {
+            case GameObjectType::InverseGravityPortal:
+            case GameObjectType::NormalGravityPortal:
+            case GameObjectType::GravityTogglePortal:
+            case GameObjectType::ShipPortal:
+            case GameObjectType::CubePortal:
+            case GameObjectType::BallPortal:
+            case GameObjectType::UfoPortal:
+            case GameObjectType::WavePortal:
+            case GameObjectType::RobotPortal:
+            case GameObjectType::SpiderPortal:
+            case GameObjectType::SwingPortal:
+            case GameObjectType::RegularSizePortal:
+            case GameObjectType::MiniSizePortal:
+            case GameObjectType::DualPortal:
+            case GameObjectType::SoloPortal:
+            case GameObjectType::TeleportPortal:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    // The hidden player goes through a portal. The same player functions the
+    // game calls, without its effects, sounds, camera and level changes.
+    inline void usePortal(EffectGameObject* o) {
+        auto* p = player;
+        bool dual = owner->m_gameState.m_isDualMode;
+        auto type = static_cast<GameObjectType>(o->m_objectType);
+        switch (type) {
+            case GameObjectType::InverseGravityPortal:
+            case GameObjectType::NormalGravityPortal:
+            case GameObjectType::GravityTogglePortal:
+            case GameObjectType::RegularSizePortal:
+            case GameObjectType::MiniSizePortal:
+                p->m_lastPortalPos = o->getPosition();
+                p->m_lastActivatedPortal = o;
+                if (type == GameObjectType::RegularSizePortal) p->togglePlayerScale(false, true);
+                else if (type == GameObjectType::MiniSizePortal) p->togglePlayerScale(true, true);
+                else p->flipGravity(type == GameObjectType::InverseGravityPortal ||
+                    (type == GameObjectType::GravityTogglePortal && !p->m_isUpsideDown), true);
+                break;
+            case GameObjectType::TeleportPortal:
+                if (auto* t = typeinfo_cast<TeleportPortalObject*>(o)) teleport(t);
+                break;
+            case GameObjectType::DualPortal:
+                unknown = true; // a second player appears: not followed
+                break;
+            case GameObjectType::SoloPortal:
+                if (dual) unknown = true;
+                break;
+            default:
+                // In dual the floor and ceiling depend on both players.
+                if (dual) { unknown = true; break; }
+                if (type == GameObjectType::WavePortal) enteredWave = true;
+                enterMode(o, type);
+                p->m_lastPortalPos = o->getPosition();
+                p->m_lastActivatedPortal = o;
+                setMode(p, type);
+                break;
+        }
+        if (!o->canMultiActivate(p->m_isPlatformer) && !wasUsed(o)) used.push_back(o);
     }
 
     // Objects that can block a route (for telling routes apart).
@@ -361,6 +594,11 @@ namespace look {
         sim::Extras ex; // what the checkpoint doesn't keep
         size_t used = 0, rings = 0;
         std::vector<CCObject*> touching;
+        // What portals change.
+        GameObjectType mode = GameObjectType::CubePortal;
+        float size = 1.f, speed = 0.9f;
+        sim::World world;
+        std::vector<sim::Contact> contacts;
     };
 
     enum class St { Alive, Died, Unknown, Timeout };
@@ -399,6 +637,11 @@ namespace look {
         { prof::Scope _b(prof::SvExtra); s.ex.grab(p); }
         s.used = sim::used.size();
         s.rings = sim::ringUses.size();
+        s.mode = sim::modeOf(p);
+        s.size = p->m_vehicleSize;
+        s.speed = p->m_playerSpeed;
+        s.world = sim::world;
+        s.contacts = sim::contacts;
         s.touching.clear();
         if (auto* arr = sim::player->m_touchingRings)
             for (unsigned i = 0; i < arr->count(); ++i) s.touching.push_back(arr->objectAtIndex(i));
@@ -407,6 +650,17 @@ namespace look {
     inline void load(Snap const& s) {
         prof::Scope _p(prof::Load);
         auto* p = sim::player;
+        sim::HiddenScope _hs;
+        // Back through any portals first, without effects. A checkpoint can't
+        // do it: loading a cube one leaves a ship a ship, and a size or speed
+        // that changes flashes the screen.
+        if (p->m_vehicleSize != s.size) p->togglePlayerScale(s.size != 1.f, true);
+        if (p->m_playerSpeed != s.speed) p->updateTimeMod(s.speed, true);
+        if (sim::modeOf(p) != s.mode) sim::setMode(p, s.mode);
+        sim::world = s.world;
+        sim::contacts = s.contacts;
+        sim::pendingSpeed = 0.f;
+        auto* lastPortal = sim::owner->m_gameState.m_lastActivatedPortal1; // the load may overwrite it
         // In the editor the game has no PlayLayer, and loading a checkpoint
         // in any mode but cube reads it (crash, v2.1.7). Lend it the editor
         // for this call: it only uses the shared game-layer parts.
@@ -415,6 +669,7 @@ namespace look {
         if (lend) gm->m_playLayer = reinterpret_cast<PlayLayer*>(sim::owner);
         { prof::Scope _a(prof::LdCp); p->loadFromCheckpoint(s.cp); }
         if (lend) gm->m_playLayer = nullptr;
+        sim::owner->m_gameState.m_lastActivatedPortal1 = lastPortal;
         p->m_maybeIsColliding = false;
         p->m_isDead = false;
         // A checkpoint doesn't keep that the button is held, nor the press
@@ -439,6 +694,7 @@ namespace look {
     inline void setButton(bool want) {
         if (want == heldNow) return;
         sim::HiddenScope _hs;
+        sim::WorldScope _ws;
         if (want) sim::player->pushButton(PlayerButton::Jump);
         else sim::player->releaseButton(PlayerButton::Jump);
         heldNow = want;
@@ -446,7 +702,9 @@ namespace look {
 
     inline St step(bool want, int t) {
         sim::HiddenScope _hs;
+        sim::WorldScope _ws;
         sim::curTick = t;
+        sim::teleported = false;
         setButton(want);
         sim::beginTick(sim::player);
         sim::player->m_maybeIsColliding = false;
@@ -454,6 +712,12 @@ namespace look {
             prof::Scope _p(prof::Step);
             { prof::Scope _u(prof::StepUpd); sim::player->update(sim::stepDt); }
             { prof::Scope _c(prof::StepCol); sim::owner->checkCollisions(sim::player, sim::stepDt, false); }
+        }
+        // The game applies a speed portal at the start of the next tick,
+        // before your input: the same as at the end of this one.
+        if (sim::pendingSpeed > 0.f) {
+            sim::player->updateTimeMod(sim::pendingSpeed, true);
+            sim::pendingSpeed = 0.f;
         }
         // The hidden player isn't a PlayLayer player, so when it hits a wall,
         // a block's side or gets squeezed, the game doesn't destroy it: it
@@ -487,6 +751,14 @@ namespace look {
         return out;
     }
 
+    // Floor, ceiling and portals being touched, for the keys below.
+    template <class F> void mixPortals(F const& mix, int t) {
+        mix(bitsOf(sim::world.height));
+        mix(bitsOf(sim::world.centerY));
+        mix(sim::world.free);
+        for (auto& c : sim::contacts) if (c.tick >= t - 1) mix(static_cast<uint64_t>(c.id) + 1);
+    }
+
     // Everything that decides the hidden player's future on tick t.
     inline uint64_t stateKey(int t) {
         prof::Scope _p(prof::Key);
@@ -518,6 +790,7 @@ namespace look {
         mix(p->m_touchingRings ? p->m_touchingRings->count() : 0);
         mix(p->m_usedRings.size());
         for (auto* o : sim::used) mix(reinterpret_cast<uintptr_t>(o));
+        mixPortals(mix, t);
         return h;
     }
 
@@ -539,7 +812,18 @@ namespace look {
         int i = 0;
         for (bool b : {heldNow, p->m_isOnGround, p->m_isUpsideDown, p->m_isOnSlope, p->m_isDashing, p->m_touchingGround})
             f |= static_cast<uint64_t>(b) << i++;
+        f |= static_cast<uint64_t>(sim::modeOf(p)) << 16;
+        // Other modes than wave (past a portal): the press itself matters.
+        if (!p->m_isDart) {
+            for (bool b : {p->m_jumpBuffered, p->m_ringJumpedSincePress, p->m_statePreJump})
+                f |= static_cast<uint64_t>(b) << i++;
+            f |= static_cast<uint64_t>(p->m_stateJumpBuffered & 0xff) << 32;
+        }
         mix(f);
+        mix(bitsOf(p->m_vehicleSize));
+        mix(bitsOf(p->m_playerSpeed));
+        mix(sim::used.size());
+        mixPortals(mix, t);
         return h;
     }
 
@@ -579,6 +863,7 @@ namespace look {
     struct Engine {
         bool ok = false;
         bool startHeld = false;
+        bool startWave = false;    // you're in wave now
         int baseEnd = -1;          // last tick with a base snapshot
         int baseDeath = kSurvived; // the base path dies here
         std::vector<CCPoint> basePos;
@@ -596,13 +881,25 @@ namespace look {
         Engine(GJBaseGameLayer* gl, PlayerObject* p, bool held, int window, int h = kHorizon, bool repress = false)
             : startHeld(held), horizon(h) {
             if (!p || !sim::ensure(gl)) return;
-            sim::copyState(p);
             sim::running = true;
             sim::died = false;
             sim::unknown = false;
             sim::source = p;
             sim::used.clear();
             sim::ringUses.clear();
+            sim::curTick = 0;
+            sim::world = sim::WorldScope::read();
+            sim::pendingSpeed = 0.f;
+            // Portals you're touching right now don't fire again.
+            sim::contacts.clear();
+            for (auto const& [who, when] : gl->m_gameState.m_activatedObjectIDs)
+                if (who.second == p->m_uniqueID && when + 2 >= static_cast<int>(gl->m_gameState.m_commandIndex))
+                    sim::contacts.push_back({who.first, -1});
+            {
+                sim::HiddenScope _hs;
+                sim::copyState(p);
+                if (float v = gl->m_gameState.m_timeModRelated; v > 0.f) sim::player->updateTimeMod(v, true);
+            }
             heldNow = false;
             sim::player->m_holdingButtons[static_cast<int>(PlayerButton::Jump)] = false;
             // Your button is already held: copy that as it is (copyState
@@ -618,6 +915,7 @@ namespace look {
                 arr->removeAllObjects();
                 if (p->m_touchingRings) arr->addObjectsFromArray(p->m_touchingRings);
             }
+            startWave = p->m_isDart;
             ok = true;
             end = window + horizon;
             prof::PhaseGuard _ph(prof::PhBase);
@@ -635,6 +933,7 @@ namespace look {
             if (!ok) return;
             setButton(false);
             sim::used.clear();
+            sim::contacts.clear();
             sim::source = nullptr;
             sim::collect = false;
             sim::running = false;
@@ -677,6 +976,29 @@ namespace look {
             return true;
         }
 
+        // Past a portal that ends wave mode, "the button stays as it is" says
+        // nothing about you any more: holding on in a ship or cube isn't what
+        // you'd do. What counts there is whether any clicks get you through
+        // to tick `until`. Returns kSurvived, the latest crash, or -1 (out of
+        // time). The hidden player is on tick t, just through the portal.
+        static constexpr int kAfterPortal = 72;   // ticks looked at past the portal, at least
+        static constexpr int kPortalLevel = 24;   // snapshot buffers of its own
+        bool inAfter = false;
+        static int last(int t, int need) { return t + std::max(need, kAfterPortal); }
+        int afterPortal(int t, int until) {
+            int oldEnd = end;
+            bool oldRec = recording;
+            end = until;
+            inAfter = true;
+            recording = false;
+            int r = search(kPortalLevel, t, t - 1, kMaxFollowUps);
+            recording = oldRec;
+            inAfter = false;
+            end = oldEnd;
+            if (r != kSurvived && cut) return -1;
+            return r;
+        }
+
         // The no-change run from here (tick t): the tick it dies, or kSurvived.
         // -1 if cut off by the time limit.
         int probe(int t) {
@@ -684,6 +1006,7 @@ namespace look {
             std::vector<uint64_t> keys;
             int death = kSurvived;
             bool held = heldNow;
+            bool wave = startWave && !inAfter && sim::player->m_isDart;
             for (int u = t; u < end; ++u) {
                 uint64_t k = stateKey(u);
                 auto it = runEnd.end();
@@ -698,6 +1021,11 @@ namespace look {
                 if (st == St::Died) { death = u; break; }
                 if (st == St::Timeout) { cut = true; return -1; }
                 if (st == St::Unknown) break;
+                if (wave && !sim::player->m_isDart) {
+                    if (u + 1 < end) death = afterPortal(u + 1, end);
+                    if (death < 0) return -1;
+                    break;
+                }
             }
             { prof::Scope _m(prof::Maps); for (auto k : keys) runEnd[k] = {death, end}; }
             return death;
@@ -1014,7 +1342,11 @@ namespace look {
                 St st = step(target, u);
                 if (st == St::Timeout) return -1;
                 if (st == St::Died) return n;
-                if (st == St::Unknown) return enough; // a portal: past it we can't say, so assume it's fine
+                if (st == St::Unknown) return enough; // can't be followed: assume it's fine
+                if (!sim::player->m_isDart) {         // through a portal: can you still get through there?
+                    int a = afterPortal(u + 1, last(u + 1, need));
+                    return a < 0 ? -1 : a == kSurvived ? enough : n;
+                }
                 int f = u + 1;                        // the next click lands here
                 if (f < soonest) continue;
                 heldNow = !target;
@@ -1024,12 +1356,18 @@ namespace look {
                 if (it == lines.end() || (it->second.death == kSurvived && it->second.seen < f + need)) {
                     save(back);
                     std::vector<uint64_t> keys;
-                    int dies = kSurvived, v = f, last = f + need;
-                    for (; v < last; ++v) {
+                    int dies = kSurvived, v = f, stop = f + need;
+                    for (; v < stop; ++v) {
                         St s2 = step(!target, v);
                         if (s2 == St::Timeout) return -1;
                         if (s2 == St::Died) { dies = v; break; }
                         if (s2 == St::Unknown) { v = INT_MAX / 2; break; }
+                        if (!sim::player->m_isDart) {
+                            int a = afterPortal(v + 1, last(v + 1, need));
+                            if (a < 0) return -1;
+                            if (a == kSurvived) v = INT_MAX / 2; else dies = a;
+                            break;
+                        }
                         keys.push_back(dpKey(v + 1));
                     }
                     lines[key] = {dies, v};
@@ -1093,7 +1431,14 @@ namespace look {
             int t = startAt(d, target, tap);
             if (t < 0) return cut ? Res::Unknown : Res::No;
             int followUps = sim::player->m_isDart ? kWaveFollowUps : kMaxFollowUps;
+            sim::enteredWave = false;
             int r = search(1, t, last == INT_MIN ? t : last, followUps);
+            // Wave behind a portal needs as many clicks as wave always does:
+            // don't call it a dead end for want of a few more.
+            if (r != kSurvived && !cut && sim::enteredWave && followUps < kWaveFollowUps) {
+                startAt(d, target, tap);
+                r = search(1, t, last == INT_MIN ? t : last, kWaveFollowUps);
+            }
             if (r == kSurvived) return Res::Yes;
             if (cut) return Res::Unknown;
             return Res::No;
