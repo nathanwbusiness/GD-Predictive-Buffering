@@ -388,6 +388,30 @@ namespace test {
             if (nodes >= cap || intoDual) return Can::Unsure;
             return best - (t + d) < kDoomed ? Can::No : Can::Unsure;
         }
+        // A press that is still held when it runs into an orb fires it there. Nathan died from
+        // clicks that could only be saved by letting go just before the orb (green orb, v2.1.29),
+        // so such a press counts as fired, and only clicks after that can save it. That goes
+        // against "a click you can be saved from goes at once", so where only letting go
+        // before the orb saves you, either answer is accepted.
+        Can press(State const& at, int t, int d) {
+            Can c = savable(at, t, d, true);
+            if (c != Can::Yes) return c;
+            put(w, at);
+            for (int i = 0; i < d; ++i) w.tick();
+            w.tick({{t + d, true}});
+            if (w.g->m_player1->m_ringJumpedSincePress) return c;
+            int fire = t + d + 1, end = t + d + kSafe;
+            for (; fire < end && !w.dead() && !w.g->m_player1->m_ringJumpedSincePress; ++fire) w.tick();
+            if (!w.g->m_player1->m_ringJumpedSincePress) return c;
+            if (w.dead()) return Can::Tight;
+            State after; grab(w, after);
+            for (grid = 0; grid < 2; ++grid) {
+                put(w, after); seen.clear(); nodes = 0;
+                if (!search(fire, end, t + d)) { c = Can::Tight; break; }
+            }
+            grid = -1;
+            return c;
+        }
         // Ticks survived (up to n) if the button changes d ticks from now and then never again; the path goes to `out`.
         int alone(State const& at, int t, int d, bool down, int n, std::vector<CCPoint>* out = nullptr, int releaseAfter = -1) {
             put(w, at);

@@ -291,7 +291,7 @@ inline void PlayerObject::ringJump(RingObject* ring, bool) {
     }
     ring->spawnCircle();
     spawnCircle();
-    if (!tp) ring->activatedByPlayer(this);
+    ring->activatedByPlayer(this); // teleport orbs too, after teleportPlayer (0x4f7f0e)
     if (custom && m_gameLayer) m_gameLayer->toggleGroupTriggered(ring->m_targetGroupID, true, {}, ring->m_uniqueID, 0);
     incrementJumps();
 }
@@ -709,18 +709,29 @@ inline void GJBaseGameLayer::bumpPlayer(PlayerObject* p, EffectGameObject* o) {
     gameEventTriggered(GJGameEvent::PadActivated, 0, p->m_uniqueID);
 }
 
+// Saws are circles.
+inline bool circleMiss(GameObject* o, CCRect me) {
+    if (o->m_objectRadius <= 0) return false;
+    float x = std::clamp(o->m_pos.x, me.getMinX(), me.getMaxX()), y = std::clamp(o->m_pos.y, me.getMinY(), me.getMaxY());
+    return std::hypot(x - o->m_pos.x, y - o->m_pos.y) > o->m_objectRadius;
+}
 inline void GJBaseGameLayer::collisionCheckObjects(PlayerObject* p, std::vector<GameObject*>* objs, int n, float) {
+    // GD reads your box once. Only slopes, teleport portals and teleport orbs make it read it
+    // again (0x31d282): after a mode, size or spider jump the old box counts until next tick.
+    CCRect me = p->getObjectRect();
+    bool again = false;
     for (int i = 0; i < n; ++i) {
+        if (again) { me = p->getObjectRect(); again = false; }
         auto* o = (*objs)[i];
         if (o->m_isDisabled || o->m_objectType == GameObjectType::Decoration) continue;
-        auto me = p->getObjectRect();
+        // Solids and hazards aren't tested here but afterwards, with the box you have by then.
+        if (o->m_objectType == GameObjectType::Solid || o->m_objectType == GameObjectType::Breakable) { m_solidCollisionObjects.push_back(o); continue; }
+        if (o->m_objectType == GameObjectType::Hazard || o->m_objectType == GameObjectType::AnimatedHazard) { m_hazardCollisionObjects.push_back(o); continue; }
         auto box = o->getObjectRect();
         if (o->m_objectType == GameObjectType::Slope) box = {box.getMinX(), box.getMinY() - 4, box.size.width, box.size.height + 8};
         if (!me.intersectsRect(box)) continue;
-        if (o->m_objectRadius > 0) {
-            float x = std::clamp(o->m_pos.x, me.getMinX(), me.getMaxX()), y = std::clamp(o->m_pos.y, me.getMinY(), me.getMaxY());
-            if (std::hypot(x - o->m_pos.x, y - o->m_pos.y) > o->m_objectRadius) continue;
-        }
+        again = o->m_objectType == GameObjectType::Slope || o->m_objectType == GameObjectType::TeleportPortal || o->m_objectType == GameObjectType::TeleportOrb;
+        if (circleMiss(o, p->getObjectRect())) continue;
         auto* e = dynamic_cast<EffectGameObject*>(o);
         auto portal = [&] { p->m_lastPortalPos = o->getPosition(); p->m_lastActivatedPortal = o; };
         auto done = [&] { o->playShineEffect(); e->activatedByPlayer(p); gameEventTriggered(GJGameEvent::PortalActivated, 0, p->m_uniqueID); };
@@ -735,8 +746,6 @@ inline void GJBaseGameLayer::collisionCheckObjects(PlayerObject* p, std::vector<
         };
         using Toggle = void (PlayerObject::*)(bool, bool);
         switch (o->m_objectType) {
-            case GameObjectType::Solid: case GameObjectType::Breakable: m_solidCollisionObjects.push_back(o); break;
-            case GameObjectType::Hazard: case GameObjectType::AnimatedHazard: m_hazardCollisionObjects.push_back(o); break;
             case GameObjectType::Slope: p->collidedWithSlope(o); if (p->m_isDead) return; break;
             case GameObjectType::ShipPortal: mode(&PlayerObject::toggleFlyMode, true); break;
             case GameObjectType::UfoPortal: mode(&PlayerObject::toggleBirdMode, true); break;
@@ -850,7 +859,7 @@ inline int GJBaseGameLayer::checkCollisions(PlayerObject* p, float dt, bool igno
     }
     if (!ignoreDamage)
         for (auto* o : m_hazardCollisionObjects)
-            if (p->getObjectRect().intersectsRect(o->getObjectRect())) { destroyPlayer(p, o); return 1; }
+            if (p->getObjectRect().intersectsRect(o->getObjectRect()) && !circleMiss(o, p->getObjectRect())) { destroyPlayer(p, o); return 1; }
     p->postCollision();
     return 0;
 }
