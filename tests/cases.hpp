@@ -354,8 +354,13 @@ inline void addTests() {
         add("wave into a gravity portal: turned " + std::to_string(static_cast<int>(rot)) + ", speed " + std::format("{}", speed) + (mini ? ", mini" : "") + (upside ? ", upside down" : ""), [=](CaseResult& st) {
             Level l = begin("tunnel", Mode::Wave, speed, mini, upside); l.free = true; l.ticks = 260; l.y = upside ? 900 : 200; l.floorY = 90;
             float s = xStep(speed), way = upside ? -1.f : 1.f, steep = mini ? 2.f : 1.f, x0 = 20 * s, y0 = l.y - way * steep * x0, wide = mini ? 20.f : 28.f;
+            float at80 = 80, turn = rot;
+            if (g_fresh) { // -fresh: another portal, angle and tunnel width
+                Rng r(static_cast<unsigned>(g_fresh * 1009 + upside * 7 + mini * 13 + static_cast<int>(speed * 100) * 17 + static_cast<int>(rot) * 31));
+                at80 = static_cast<float>(ri(r, 65, 95)); turn = rot == 0 ? 0 : static_cast<float>(ri(r, -80, 80)); wide += static_cast<float>(ri(r, -3, 8));
+            }
             for (float x = x0 + 60; x < 235 * s; x += 10) for (float side : {-1.f, 1.f}) l.objs.push_back(block(x + side * wide, y0 + way * steep * (x - x0), 10, 10 * steep));
-            float px = 80 * s; Obj p{upside ? Type::NormalGravityPortal : Type::InverseGravityPortal, px, y0 + way * steep * (px - x0), 25, 75, upside ? 10 : 11}; p.rot = way * rot; l.objs.push_back(p);
+            float px = at80 * s; Obj p{upside ? Type::NormalGravityPortal : Type::InverseGravityPortal, px, y0 + way * steep * (px - x0), 25, 75, upside ? 10 : 11}; p.rot = way * turn; l.objs.push_back(p);
             Oracle o(l); Tester k(l, 16, st); int saved = 0, fine = 0;
             for (int t = 40; t <= 100; ++t) {
                 std::vector<Click> clicks{{20, true}, {t, false}};
@@ -367,7 +372,7 @@ inline void addTests() {
                 if (now && r.died >= 0) k.fail("made worse", "release " + std::to_string(t) + " lives without the mod, dies with it");
                 if (!now && later) { if (r.died < 0) ++saved; else k.fail("not saved", "release " + std::to_string(t) + " dies, a later tick in the window lives"); }
             }
-            ++st.checks; if (!saved && !st.failed) { ++st.failed; st.why.push_back("nothing to save: this tests nothing (" + std::to_string(fine) + " fine as played)"); }
+            ++st.checks; if (!saved && !st.failed && !g_fresh) { ++st.failed; st.why.push_back("nothing to save: this tests nothing (" + std::to_string(fine) + " fine as played)"); }
         });
     for (auto [n, t, id] : {std::tuple{"ship", Type::ShipPortal, 13}, {"ball", Type::BallPortal, 47}, {"ufo", Type::UfoPortal, 111}, {"wave", Type::WavePortal, 660}, {"robot", Type::RobotPortal, 745}, {"spider", Type::SpiderPortal, 1331}, {"swing", Type::SwingPortal, 1933}})
         add(std::string("through a portal: cube jump into ") + n + ", danger on the far side", [=](CaseResult& st) {
