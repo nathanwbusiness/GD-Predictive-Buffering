@@ -46,11 +46,15 @@ namespace test {
     inline std::map<std::string, long long> g_set; // -set
     inline std::map<std::string, long long> defaults(int window, bool on = true) {
         std::map<std::string, long long> s{{"enabled", on}, {"debug-graph", 0}, {"buffer-window", window}, {"verbose-log", 0}, {"wave-spam", 0}, {"ship-straight-fly", 0},
-            {"wave-click-limit", 8}, {"limit-all-modes", 0}, {"hold-through", 1}, {"far-gap", 60}, {"spam-first-click", 1}, {"shift-fast-spam", 1},
+            {"wave-click-limit", 8}, {"limit-all-modes", 0}, {"hold-through", 1}, {"far-gap", 60}, {"spam-first-click", 1}, {"shift-fast-spam", 0},
             {"unsure-delay", 2}, {"find-cases", 1}};
         for (auto& [k, v] : g_set) s[k] = v;
         return s;
     }
+
+    // The mod remembers over deaths how often your clicks came early. Forgotten before every test, so a
+    // test gives the same result alone and in the whole set.
+    inline void forget() { g_clicks = Clicks{}; g_frameUsedUs = 0; }
 
     struct Tester {
         Level const& l; int window; CaseResult& st;
@@ -395,7 +399,7 @@ int main(int argc, char** argv) {
     for (auto& t : g_tests) {
         if (t.name.find(only) == std::string::npos) continue;
         if (n++ % parts != part) continue;
-        CaseResult s; t.run(s);
+        CaseResult s; forget(); t.run(s);
         auto& g = groups[t.name.substr(0, t.name.find(':'))];
         ++(s.failed ? g.second : g.first); ++(s.failed ? failed : pass);
         checks += s.checks; decided += s.decided; held += s.held; late += s.late; orb += s.orb;
