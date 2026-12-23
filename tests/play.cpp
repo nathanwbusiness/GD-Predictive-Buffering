@@ -324,7 +324,7 @@ int main(int argc, char** argv) {
     int window = argc > 2 ? std::atoi(argv[2]) : 18;
     PlayerObject::factory = [] { return new PIBPlayer(); };
     testgame::settings = {{"enabled", 1}, {"debug-graph", 0}, {"buffer-window", window}, {"verbose-log", 0},
-        {"wave-spam", 0}, {"ship-straight-fly", 0}, {"wave-click-limit", 8}, {"limit-all-modes", 0}, {"hold-through", 1}, {"far-gap", 60}, {"remember-clicks", 1}, {"wave-wait", 8},
+        {"wave-spam", 0}, {"ship-straight-fly", 0}, {"wave-click-limit", 8}, {"limit-all-modes", 0}, {"hold-through", 1}, {"far-gap", 60}, {"remember-clicks", 1}, {"wave-wait", 8}, {"wave-let-go", 0},
         {"spam-first-click", 1}, {"shift-fast-spam", 0}, {"unsure-delay", 2}, {"find-cases", 1}};
     if (getenv("SET")) { std::stringstream s(getenv("SET")); std::string k; long long v; while (s >> k >> v) testgame::settings[k] = v; } // e.g. SET="wave-spam 1"
     struct Case { char const* name; std::function<Level(Rng&)> make; Human h; std::function<Course(Rng&)> course; };
