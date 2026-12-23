@@ -653,6 +653,7 @@ constexpr int kNextSoonest = 13;   // fast spam, Shift Fast Spam on: a next clic
     constexpr int kEdgeGain = 12, kEdgeGainFar = 24, kEdgeGainThrough = 16; // ticks a move must win
     constexpr int kRhythmSpare = 8, kRhythmSpareEarly = 20; // your click lasts this much past your usual next one: leave it
     constexpr int kSpamGap = 30;       // clicks closer together than this are spam: no extra reach
+    constexpr int kPastPortal = 300; // a portal out of the wave leads somewhere if you can get on this long
     constexpr long long kWaveSoftUs = 20000, kWaveHardUs = 30000; // wave look-ahead time limits
     constexpr int kDpHorizon = 30;   // exact search: ticks to live after the input
     constexpr size_t kDpCap = 16;    // exact search: different paths kept per tick
@@ -1561,7 +1562,42 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     // click has. Neither sees a dead end further on: a later tick can last
     // longer just because it goes through a portal into one. So a wait that
     // leaves you with no way out is dropped if your own timing has one.
+    //
+    // Portals to another mode: going into one is getting through, unless you
+    // could stay a wave and get on and the portal leads nowhere. Rings of cube
+    // portals around saws are traps (Nathan, Ashley Wave Trials 2 at 79%); a
+    // portal behind an opening in a wall is where you're meant to go, however
+    // many of them there are.
     WavePick pickWave(look::Engine& e, bool target, int usual, int window) {
+        struct Rule { sim::Leaving was = sim::leaving; ~Rule() { sim::leaving = was; } } rule;
+        if (sim::leaving != sim::Leaving::Fine) e.setLeaving(sim::Leaving::Fine);
+        sim::leftWave = sim::leftIntoTrap = false;
+        WavePick w = pickWaveAs(e, target, usual, window);
+        if (!sim::leftWave) return w;
+        bool const looksLikeTrap = sim::leftIntoTrap;
+        // Does it get on from there, for longer than the usual look?
+        int const look = std::exchange(e.horizon, kPastPortal);
+        Res const on = e.savable(w.at, target);
+        e.horizon = look;
+        if (on == Res::Yes && !looksLikeTrap) return w;
+        if (on == Res::Unknown && !looksLikeTrap) return w;
+        int const base = std::exchange(e.baseEnd, e.waveUntil());
+        WavePick stay;
+        bool way = false;
+        if (e.baseEnd >= 0) {
+            e.setLeaving(sim::Leaving::Never);
+            stay = pickWaveAs(e, target, usual, window);
+            e.horizon = kWaveCheck;
+            way = (stay.at < std::ssize(stay.rooms) && stay.rooms[stay.at] == kSurvived) || e.savable(stay.at, target) == Res::Yes;
+            e.horizon = look;
+        }
+        e.baseEnd = base;
+        e.setLeaving(sim::Leaving::Fine);
+        if (!way) return w;
+        stay.why += " (staying a wave, the portal leads nowhere)";
+        return stay;
+    }
+    WavePick pickWaveAs(look::Engine& e, bool target, int usual, int window) {
         WavePick w = pickWaveTick(e, target, usual, window);
         lookFarther(e, w, target, usual, window);
         if (w.at <= 0) return w;

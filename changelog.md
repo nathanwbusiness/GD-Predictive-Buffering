@@ -1,3 +1,6 @@
+# v2.7.5
+- **Portals: traps and the ones you're meant to take.** v2.7.3 counted every portal with another of its kind close by as a trap, also two or three in a row that you have to go into. Now a portal out of the wave only counts as a trap if you could stay a wave and get on, and the portal leads nowhere. That also catches trap portals with other spacing.
+
 # v2.7.4
 - **Wave Spam stops when you stop.** After your last click it leaves the button where you have it whenever that takes you through an opening. Before, it could add clicks there, mostly as a mini wave.
 - **Wave Spam sees dead ends.** When a corridor ends in a wall and the only way on is a gap before it, the mod no longer spams you past the gap. It takes the last way out if spamming on in your rhythm leads into the wall.

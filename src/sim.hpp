@@ -579,6 +579,12 @@ namespace sim {
         }
     }
 
+    // What a portal out of the wave means for the look-ahead: getting through,
+    // a crash if it looks like a trap, or always a crash (see pickWave).
+    enum class Leaving { Fine, NotIntoTraps, Never };
+    inline Leaving leaving = Leaving::NotIntoTraps;
+    inline bool leftWave = false, leftIntoTrap = false; // some path took one, one that looks like a trap
+
     inline void findModePortals() {
         unsigned const n = owner->m_objects ? owner->m_objects->count() : 0;
         if (portalsOf == owner && portalsAt == n) return;
@@ -605,6 +611,14 @@ namespace sim {
             return false;
         };
         return another(here, 1) || another(here - 1, -1);
+    }
+
+    // The hidden wave flies into a portal to another mode: is that a crash?
+    inline bool noWayOut(EffectGameObject* o) {
+        bool const trap = isTrap(o);
+        leftWave = true;
+        leftIntoTrap |= trap;
+        return leaving == Leaving::Never || (trap && leaving == Leaving::NotIntoTraps);
     }
 
     inline void usePortal(EffectGameObject* o) {
@@ -636,7 +650,7 @@ namespace sim {
             default:
                 // In dual the floor and ceiling depend on both players.
                 if (dual) { unknown = true; break; }
-                if (p->m_isDart && type != GameObjectType::WavePortal && isTrap(o)) {
+                if (p->m_isDart && type != GameObjectType::WavePortal && noWayOut(o)) {
                     if (!died) { killer = o; deathPos = p->getPosition(); deathHow = "a trap portal"; }
                     died = true;
                     break;
@@ -1240,6 +1254,20 @@ namespace look {
             if (cur.mode != fast::Dart && !limitAll) return last + kAnyGap;
             gapUsed = true;
             return last + waveGap;
+        }
+
+        // Look at it all again with another rule for portals out of the wave.
+        void setLeaving(sim::Leaving how) {
+            sim::leaving = how;
+            memo.clear();
+            runEnd.clear();
+        }
+
+        // How many ticks the button can wait with the player still a wave.
+        int waveUntil() {
+            for (int d = 0; d <= baseEnd; ++d)
+                if (levels[0][d].l.mode != fast::Dart) return d - 1;
+            return baseEnd;
         }
 
         uint64_t memoKey(uint64_t k, int lo, int u) {
