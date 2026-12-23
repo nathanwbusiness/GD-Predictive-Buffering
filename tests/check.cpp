@@ -392,6 +392,7 @@ namespace test {
     inline Obj onGround(Level const& l, float x) { return spike(x, ground(l), l.flip); }
 
 #include "cases.hpp"
+#include "denouement.hpp"
 #include "takeover.hpp"
 }
 
