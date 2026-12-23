@@ -428,6 +428,16 @@ namespace sim {
             case GameObjectType::Modifier:
                 return speedOf(o) > 0.f ? Kind::Keep : Kind::Ignore;
 
+            // The letter blocks: D lets the wave slide along blocks, H lets you
+            // hit your head, J stops automatic jumps, S ends a dash, and one
+            // turns gravity on landing. The game only sets a note on the
+            // player that touches them. The force block (F) isn't simulated.
+            case GameObjectType::Special:
+                switch (o->m_objectID) {
+                    case 1755: case 1813: case 1829: case 1859: case 2866: return Kind::Keep;
+                    default: return Kind::Ignore;
+                }
+
             default:
                 return Kind::Ignore;
         }

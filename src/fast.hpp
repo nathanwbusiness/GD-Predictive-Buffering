@@ -104,6 +104,7 @@ namespace fast {
     inline bool goneAlready(GameObject* o) {
         switch (o->m_objectType) {
             case GameObjectType::Solid: case GameObjectType::Breakable: case GameObjectType::Slope: case GameObjectType::Modifier:
+            case GameObjectType::Special:
             case GameObjectType::Hazard: case GameObjectType::AnimatedHazard: return false;
             default: break;
         }
@@ -558,6 +559,11 @@ namespace fast {
         uint64_t spent = 0; // which orbs, pads and portals are used up, in any order
         for (auto* o : sim::used) spent += (reinterpret_cast<uintptr_t>(o) >> 4) * 0x9e3779b97f4a7c15ull;
         mix(spent);
+        // What the letter blocks do for you, a few ticks each.
+        auto left = [](auto v) { return v > 0 ? static_cast<uint64_t>(v) : uint64_t{0}; };
+        if (uint64_t notes = left(p->m_stateDartSlide) | left(p->m_stateHitHead) << 8 | left(p->m_stateNoAutoJump) << 16 | left(p->m_stateFlipGravity) << 24) {
+            h ^= notes * 0x9e3779b97f4a7c15ull;
+        }
         l.hk = h;
 
         l.calm = !orbs && !slope && !touchingPortal && l.rings == 0 && !p->m_isDashing && !p->m_isPlatformer && !p->m_isSideways &&

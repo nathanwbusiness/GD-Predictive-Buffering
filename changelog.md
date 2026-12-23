@@ -1,3 +1,8 @@
+# v2.7.2
+- **Fixed: sliding along blocks in wave.** The mod didn't know the invisible D blocks that let the wave slide, so it thought you'd die on every such floor and sent early clicks right away. Now they wait until you're past the spike (the one-block tunnel at 19% in Ashley Wave Trials 2). The H, J, S and gravity letter blocks are known now too.
+- **Wave Spam** follows tight corridors that climb or drop, instead of giving up in them.
+- **Ship Straight Fly** keeps the ship level when the click you make would crash.
+
 # v2.7.1
 - **Wave Spam and Ship Straight Fly only step in when you'd crash.** Your clicks go through as you make them for as long as anything could still save you. When waiting longer would kill you, the mod changes the button, and your next click gives it back. Climbing, diving and normal ship flying are left alone.
 - Fixed: Ship Straight Fly was very laggy. Both settings now think for 0.8 ms per tick at most (it was 5 ms).
