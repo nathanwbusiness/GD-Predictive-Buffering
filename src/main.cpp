@@ -530,6 +530,7 @@ namespace {
     constexpr int kNextGain = 3;       // a move must win at least this many
     constexpr int kEdgeNear = 60;      // rule 2 only looks at crashes this close
     constexpr int kEdgeJump = 10;      // a crash moving this much further in one tick is an edge
+    constexpr int kEdgeOnward = 4;     // a second edge this close behind the first one is worth the extra ticks
     constexpr int kEdgeRoom = 20;      // past the edge you must last this long
     constexpr int kEdgeRoomSoon = 10;  // the same when you're about to crash: 19 ticks beat none
     constexpr int kSoonCrash = 24;     // "soon": crash within this, or before your usual next click
@@ -1143,6 +1144,20 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             }
             return -1;
         };
+        // One tick further can be another edge: the first tick past a block's
+        // corner may only clip the way into a gravity portal and crash behind
+        // it, while the next one goes in and lives (Nathan, Ashley Wave
+        // Trials). So a tick that still crashes gives way to a later one,
+        // close by, that jumps ahead again.
+        auto onward = [&](int d) {
+            int best = d;
+            for (int t = d + 1; t <= std::min(best + kEdgeOnward, W) && room(best) != kSurvived; ++t) {
+                int a = room(t - 1), c = room(t);
+                if (a < 0 || c < 0) break;
+                if (c == kSurvived || (c >= a + kEdgeJump && c >= room(best) + kEdgeJump && count(t) >= count(best))) best = t;
+            }
+            return best;
+        };
         auto const edgeText = fmt::format("it runs into an edge in {} ticks, from then on it gets past it", room0);
 
         // 1. Hardly any next click would save you: wait for the first tick
@@ -1153,7 +1168,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             // click a few more ticks to land on, all of them dead ends, and
             // the way through is an edge 10 ticks later.
             int const d = edge(W, kEdgeGain, kEdgeRoom);
-            if (d > 0) return done(d, WaveEdge, edgeText);
+            if (d > 0) return done(onward(d), WaveEdge, edgeText);
             int best = 0;
             for (int d = 1; d <= W; ++d) {
                 int c = count(d);
@@ -1187,7 +1202,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             bool const soon = room0 < std::max(usual, kSoonCrash);
             int const most = soon ? W : std::min(W, early ? kEdgeHoldEarly : kEdgeHoldFar);
             int const d = edge(most, soon ? kEdgeGain : kEdgeGainFar, soon ? kEdgeRoomSoon : kEdgeRoom);
-            if (d > 0 && count(d) >= c0) return done(d, WaveEdge, edgeText);
+            if (d > 0 && count(d) >= c0) return done(onward(d), WaveEdge, edgeText);
         }
         return done(0, WaveSent, fmt::format("your next click has {}{} ticks to work with (crash in {} without one)",
             c0, c0 >= kNextEnough ? "+" : "", room0));
