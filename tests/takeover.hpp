@@ -505,6 +505,28 @@ inline void addTakeovers() {
             int const saved = on - off + lost; ++st.checks;
             if (lost - saved > 1.5 * std::sqrt(static_cast<double>(lost + saved))) { ++st.failed; ++g_kinds["second try worse than the first"]; st.why.push_back("second try worse than the first: " + std::to_string(on) + " of 40 get through, " + std::to_string(off) + " on a first try (" + std::to_string(lost) + " lost); first one lost: " + who); }
         });
+    // Many tries in a row, the way you practise a spot. Whatever the mod learns from them, the later tries must not
+    // be worse than with the mod off: with the same hands all the time, and after a few tries in which every click
+    // came 8 ticks sooner or later (you found a better way, or you were tired).
+    // (Too few of these players get through that one part to say anything about it.)
+    for (int before : {0, 8, -8}) for (auto const& part : real::parts) for (auto const& [how, set] : {setups[0], setups[1]})
+        if (std::string(part.name) != "Ashley Wave Trials, x 29757") add(std::string("many tries, ") + (before ? before > 0 ? "clicked later at first: " : "clicked sooner at first: " : "the same hands: ") + part.name + ", " + how, [=](CaseResult& st) {
+            Level l = begin(part.name, Mode::Wave, part.speed, part.mini, part.flip); Pilot p = realWay(st, l, part); if (p.path.empty()) return;
+            Pilot q = p; for (int& b : q.beat) b = std::max(1, b + before);
+            for (size_t t = 0; before && t < q.path.size(); ++t) { size_t const u = static_cast<size_t>(std::clamp<int>(static_cast<int>(t) - before, 0, static_cast<int>(p.path.size()) - 1)); q.path[t] = p.path[u]; q.rises[t] = p.rises[u]; }
+            int off = 0, on = 0, lost = 0, runs = 0; std::string who;
+            for (unsigned i = 0; i < 10; ++i) {
+                p.jitter = q.jitter = 0.5 + 0.2 * i;
+                for (unsigned n = 0; n < 9; ++n) {
+                    unsigned const seed = i * 20 + n + 1000 * static_cast<unsigned>(g_fresh + 1); bool const judged = n >= 5;
+                    bool const a = judged && fly(l, p, seed, l.ticks, false, {}, true).lived; // must not make the mod forget
+                    auto f = fly(l, judged ? p : q, seed, l.ticks, true, set, n > 0);
+                    if (!judged) continue;
+                    ++runs; off += a; on += f.lived; if (a && !f.lived) { ++lost; if (who.empty()) who = "player " + std::to_string(i) + ", try " + std::to_string(n + 1) + ", crash on tick " + std::to_string(f.died); }
+                }
+            }
+            neverWorse(st, std::string("Many tries, ") + (before ? before > 0 ? "later at first, " : "sooner at first, " : "same hands, ") + how, runs, off, on, lost, who);
+        });
     // Dénouement, the real level: people who mean to fly the way Nathan did, with clicks that are a bit off.
     for (auto const& part : denouement::parts) for (auto [hand, jitter] : {std::pair{"clean clicks", 0.7}, {"your usual clicks", 1.5}, {"rough clicks", 3.0}}) for (auto const& [how, set] : setups)
         add(std::string("never worse: Denouement, ") + part.name + ", " + hand + ", " + how, [=](CaseResult& st) {
