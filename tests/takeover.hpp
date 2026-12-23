@@ -353,6 +353,83 @@ inline void addTakeovers() {
             }
             ++st.checks; if (flown < 3) { ++st.failed; st.why.push_back("only " + std::to_string(flown) + " survive: this tests nothing"); }
         });
+    // The bar for everything, Nathan and the coordinator, Dec 23: never worse than with the mod off. People with
+    // all kinds of rhythms fly their way through all kinds of dangers and react to where the wave goes. Out of
+    // the same people, at least as many have to get through with the mod as without.
+    // The same people fly twice, so only the ones whose end differs count. Luck alone moves that by about the root
+    // of their number: more than that below the mod being off is a failure.
+    auto neverWorse = [](CaseResult& st, std::string const& group, int runs, int off, int on, int lost, std::string const& who) {
+        auto& g = g_shares[group]; g.runs += runs; g.none += off; g.with += on; g.without += on; g.lost += lost;
+        ++st.checks; if (off < runs / 10) { ++st.failed; st.why.push_back("only " + std::to_string(off) + " survive: this tests nothing"); return; }
+        int const saved = on - off + lost;
+        ++st.checks; if (lost - saved > std::sqrt(static_cast<double>(lost + saved))) {
+            ++st.failed; ++g_kinds["worse than without the mod"];
+            st.why.push_back("worse than without the mod: " + std::to_string(on) + " of " + std::to_string(runs) + " get through, without it " + std::to_string(off) + " (" + std::to_string(saved) + " saved, " + std::to_string(lost) + " lost); first one lost: " + who);
+        }
+    };
+    using Setup = std::pair<char const*, std::map<std::string, long long>>;
+    static std::vector<Setup> const setups{{"settings as they come", {}}, {"Nathan's settings", {{"buffer-window", 32}, {"wave-spam", 1}, {"far-gap", 150}}}, {"window 32", {{"buffer-window", 32}}}, {"window 32, Holding On Wins off", {{"buffer-window", 32}, {"hold-through", 0}}}};
+    struct Rhythm { char const* name; std::function<int(Rng&, int, int)> gap; }; // the next gap: the last one, how many so far
+    static std::vector<Rhythm> const rhythms{
+        {"a slow steady beat", [](Rng& r, int last, int n) { return n ? last : ri(r, 14, 30); }},
+        {"a beat that changes", [](Rng& r, int last, int n) { return n % 7 ? last : ri(r, 7, 28); }},
+        {"clicks and long holds", [](Rng& r, int, int) { return ri(r, 0, 2) ? ri(r, 8, 16) : ri(r, 30, 60); }},
+        {"no rhythm", [](Rng& r, int, int) { return ri(r, 8, 45); }}};
+    for (size_t kind = 0; kind < rhythms.size(); ++kind) for (std::string danger : {"spikes at the turns", "pillars", "saws", "spikes that move in"})
+        for (float speed : {0.7f, 0.9f, 1.6f}) for (int mini = 0; mini < 2; ++mini)
+        for (auto const& [how, set] : setups)
+            add(std::string("never worse: ") + rhythms[kind].name + ", " + danger + ", " + size(speed, mini, false) + ", " + how, [=](CaseResult& st) {
+                float const s = xStep(speed), rise = s * (mini ? 2.f : 1.f), icon = mini ? 3.f : 5.f;
+                int off = 0, on = 0, lost = 0; std::string who;
+                for (unsigned i = 0; i < 30; ++i) {
+                    Rng r(static_cast<unsigned>(kind * 7717 + danger.size() * 131 + mini * 7 + static_cast<int>(speed * 100) * 1009 + g_fresh * 50021) + i * 104729);
+                    Level l = begin("way", Mode::Wave, speed, mini); l.free = true; l.floorY = -100000; l.y = 5000; l.ticks = kFlight;
+                    Pilot p; p.rise = rise; p.jitter = ri(r, 10, 25) / 10.0;
+                    float const room = static_cast<float>(ri(r, 4, 7)) * rise;
+                    bool up = false; int gap = rhythms[kind].gap(r, 0, 0), next = 10 + gap, n = 0; float y = l.y;
+                    std::vector<std::pair<int, bool>> turns;
+                    for (int t = 0; t < kFlight + kBeyond + 60; ++t) {
+                        if (t == next) { p.beat.push_back(t); turns.push_back({t, up}); up = !up; gap = rhythms[kind].gap(r, gap, ++n); next += gap; }
+                        p.path.push_back(y); y += up ? rise : -rise;
+                    }
+                    auto spike = [&](int t, float side, float far, float in) {
+                        float const x = t * s; if (in) l.moves.push_back({l.objs.size(), x - 30, -side * in, 27.4f});
+                        l.objs.push_back({Type::Hazard, x, p.path[t] + side * (far + in + icon + 12), 8, 24, 8});
+                    };
+                    if (danger == "pillars") for (int t = 60; t < kFlight + kBeyond; t += ri(r, 18, 50)) for (float side : {-1.f, 1.f}) l.objs.push_back({Type::Hazard, t * s, p.path[t] + side * (room + icon + 60 + (3 + icon) * rise / s), 6, 120, 8}); // the way goes on up or down while you pass
+                    else if (danger == "saws") for (int t = 60; t < kFlight + kBeyond; t += ri(r, 14, 40)) {
+                        float const q = static_cast<float>(ri(r, 10, 25)), side = ri(r, 0, 1) ? 1.f : -1.f, x = t * s; float high = -1e9f;
+                        for (int u = std::max(0, t - 90); u <= t + 90; ++u) if (std::abs(u * s - x) < q + icon + room) high = std::max(high, side * p.path[u] + std::sqrt((q + icon + room) * (q + icon + room) - (u * s - x) * (u * s - x)));
+                        l.objs.push_back({Type::Hazard, x, side * high, 2 * q, 2 * q, 88, false, 0, false, false, q});
+                    } else for (auto [t, top] : turns) if (t > 50) spike(t, top ? 1.f : -1.f, room, danger == "spikes at the turns" ? 0.f : 9.f);
+                    unsigned const seed = i + static_cast<unsigned>(kind) * 100;
+                    bool const a = fly(l, p, seed, kFlight, false).lived; auto f = fly(l, p, seed, kFlight, true, set);
+                    off += a; on += f.lived; if (a && !f.lived) { ++lost; if (who.empty()) who = "way " + std::to_string(i) + ", crash on tick " + std::to_string(f.died); }
+                }
+                neverWorse(st, std::string("Never worse, ") + rhythms[kind].name + ", " + how, 30, off, on, lost, who);
+            });
+    // Dénouement, the real level: people who mean to fly the way Nathan did, with clicks that are a bit off.
+    for (auto const& part : denouement::parts) for (auto [hand, jitter] : {std::pair{"clean clicks", 0.7}, {"your usual clicks", 1.5}, {"rough clicks", 3.0}}) for (auto const& [how, set] : setups)
+        add(std::string("never worse: Denouement, ") + part.name + ", " + hand + ", " + how, [=](CaseResult& st) {
+            float const s = xStep(0.7f), rise = part.mini ? 2 * s : s, from = part.corners[0].first - 40 * s;
+            Pilot p; p.rise = rise; p.jitter = jitter;
+            Level l = begin("Denouement", Mode::Wave, 0.7f, part.mini); l.free = true; l.floorY = -100000; l.y = part.corners[0].second + 40 * rise;
+            for (auto const& b : part.boxes) l.objs.push_back({b.kind == 'h' ? Type::Hazard : Type::Solid, b.x - from, b.y, b.w, b.h, b.id, false, b.rot, false, false, b.radius});
+            l.ticks = static_cast<int>((part.corners.back().first - from) / s);
+            float y = l.y; size_t c = 0;
+            for (int t = 0; t < l.ticks + 60; ++t) {
+                // Every corner is where the button changes, and the first one is 40 ticks in.
+                if (c < part.corners.size() && from + t * s >= part.corners[c].first - 0.01f) { p.beat.push_back(t); y = part.corners[c].second; ++c; }
+                p.path.push_back(y); y += c % 2 ? rise : -rise;
+            }
+            int off = 0, on = 0, lost = 0; std::string who;
+            for (unsigned i = 0; i < 60; ++i) {
+                unsigned const seed = i + 1000 * static_cast<unsigned>(g_fresh + 1);
+                bool const a = fly(l, p, seed, l.ticks, false).lived; auto f = fly(l, p, seed, l.ticks, true, set);
+                off += a; on += f.lived; if (a && !f.lived) { ++lost; if (who.empty()) who = "player " + std::to_string(seed) + ", crash at x " + std::to_string(static_cast<int>(from + f.died * s)); }
+            }
+            neverWorse(st, std::string("Denouement, ") + hand + ", " + how, 60, off, on, lost, who);
+        });
     // The real spot, from the level (x 435 to 525 is 0.8 to 0.97%), with Nathan's own clicks from the logs of
     // Dec 23: where they let go first, and every change of the button after that, in ticks. The spikes move a
     // little when you get close. Each try is also played a bit further left, right, up and down.
