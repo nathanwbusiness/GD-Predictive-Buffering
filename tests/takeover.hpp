@@ -1,0 +1,239 @@
+// Ship Straight Fly and Wave Spam, the two settings that press and let go for you.
+// Included by check.cpp inside namespace test.
+//
+// Nathan, Dec 23: straight fly must not throw off a ship that would normally survive, going upward or
+// doing normal ship things, and "I want it to be like wave spam, where it will never take control of
+// something that would survive and throw you off balance." So:
+//
+//   leaves you alone   a flight that gets through on the player's own clicks reaches the game exactly as
+//                      played, with the setting on and off. In wave the other settings may delay a click
+//                      for more space, so there Wave Spam may not change more clicks than they do, and
+//                      nobody may kill a spam that gets through. Only spams where every click could also
+//                      be fixed with clicks of 8 ticks or more count (question 3).
+//   hands on           the same with a player who watches the screen and reacts to what the mod does. Who
+//                      gets through without it, gets through with it.
+//   helps              where such a player often crashes in a level corridor, more get through with it.
+//
+// This isn't asking for the impossible: a mod that only touches the button when waiting one more tick
+// would leave no way out passes all three.
+
+// Someone at the button. They see the ship a moment late, aim for the way through and are never exact.
+struct Pilot {
+    std::vector<float> path;   // where they want to be, per tick
+    float wobble = 6;          // how far off they judge their height
+    int rest = 5, spread = 6;  // a change of the button comes at least `rest` ticks after the last, up to `spread` later
+    std::vector<int> beat;     // wave: when they mean to change the button instead
+    float rise = 0;            // wave: up or down per tick
+    double jitter = 0;         // wave: ticks a click is off
+};
+struct Hands {
+    Pilot const& p; Rng r; bool btn = false; int wait = 0; float err = 0;
+    std::vector<double> y, v; std::vector<signed char> mine; size_t next = 0; double off = 0;
+    Hands(Pilot const& p, unsigned seed) : p(p), r(seed) { off = bell() * p.jitter; }
+    double bell() { double s = 0; for (int i = 0; i < 12; ++i) s += r() / 4294967296.0; return s - 6; } // the same on every machine
+    std::vector<Click> tick(int t, PlayerObject* q) {
+        y.push_back(q->m_pos.y); v.push_back(q->m_yVelocity);
+        bool change = false;
+        if (!p.beat.empty()) {
+            // They know where they were 40 ticks ago and what they clicked since, and click a bit sooner or later to get back.
+            if (next < p.beat.size()) {
+                int s = std::max(0, t - 40); double at = y[s]; for (int u = s; u < t; ++u) at += mine[u] * p.rise;
+                double shift = next ? std::clamp(-0.8 * (at - p.path[t]) / (2 * p.rise * (btn ? 1 : -1)), -4.0, 4.0) : 0;
+                if (t >= p.beat[next] + shift + off) { change = true; ++next; off = bell() * p.jitter; }
+            }
+            if (change) btn = !btn;
+            mine.push_back(btn ? 1 : -1);
+        } else {
+            if (t % 12 == 0) err = static_cast<float>(bell() * p.wobble);
+            if (--wait <= 0) {
+                int s = std::max(0, t - 8), ahead = 24;
+                double at = y[s] + v[s] * 0.225 * (t - s) + err, want = (p.path[t + ahead] - at) / (0.225 * ahead);
+                bool flip = q->m_isUpsideDown, down = (v[s] + ((btn != flip) ? 0.8 : -0.55) < want) != flip;
+                if (down != btn) { btn = down; change = true; wait = p.rest + ri(r, 0, p.spread); }
+            }
+        }
+        return change ? std::vector<Click>{{t, btn}} : std::vector<Click>{};
+    }
+};
+
+struct Flight { bool lived = false; std::vector<Click> clicks; std::vector<GJBaseGameLayer::Delivered> sent; int died = -1; std::vector<float> y; };
+// The player at the button, in the game with the mod or without.
+inline Flight fly(Level const& l, Pilot const& p, unsigned seed, int ticks, bool modded, std::map<std::string, long long> const& with = {}) {
+    testgame::settings = defaults(16); for (auto& [k, v] : with) testgame::settings[k] = v;
+    int now = -1; testgame::log = nullptr;
+    if (modded && !g_log.empty() && (l.name + ", player " + std::to_string(seed) + ".").find(g_log) != std::string::npos) {
+        std::printf("---- %s, player %u, straight fly %lld, wave spam %lld\n", l.name.c_str(), seed, testgame::settings["ship-straight-fly"], testgame::settings["wave-spam"]);
+        testgame::log = [&now](std::string const& s) { std::printf("  tick %d: %s\n", now, s.c_str()); };
+    }
+    World w(l, modded); GameManager::get()->m_playLayer = w.g; testgame::playLayer = w.g;
+    if (modded) { w.g->resetLevel(); g_resetTick = g_tick - 100; }
+    Hands h(p, seed); Flight f;
+    for (int t = 0; t < ticks; ++t) {
+        now = t; auto c = h.tick(t, w.g->m_player1); for (auto& q : c) f.clicks.push_back(q);
+        w.tick(c); if (testgame::log) std::printf("  tick %d: y %.1f, speed %.2f, you %s, the game %s\n", t, w.g->m_player1->m_pos.y, w.g->m_player1->m_yVelocity, h.btn ? "hold" : "-", w.g->m_player1->m_holdingButtons[1] ? "holds" : "-"); f.y.push_back(w.g->m_player1->m_pos.y);
+        if (w.dead()) { f.died = t; break; }
+    }
+    f.lived = f.died < 0;
+    if (modded) { f.sent = w.g->m_delivered; w.g->onQuit(); }
+    testgame::log = nullptr; testgame::playLayer = nullptr; GameManager::get()->m_playLayer = nullptr;
+    return f;
+}
+
+inline constexpr int kFlight = 600, kBeyond = 200; // ticks judged, and how much further the player has to get for it to count as survived
+
+// Walls along a path, `room` from the edge of the icon.
+inline void corridor(Level& l, std::vector<float> const& path, float room, int from, int to) {
+    float s = xStep(l.speed), icon = (l.mode == Mode::Wave ? 5.f : 15.f) * (l.mini ? 0.6f : 1.f);
+    for (int t = from; t < to; t += 6) {
+        float hi = -1e9f, lo = 1e9f; for (int u = std::max(0, t - 3); u <= t + 3; ++u) { hi = std::max(hi, path[u]); lo = std::min(lo, path[u]); }
+        l.objs.push_back({Type::Hazard, t * s, hi + room + icon + 30, 6 * s, 60, 8});
+        l.objs.push_back({Type::Hazard, t * s, lo - room - icon - 30, 6 * s, 60, 8});
+    }
+}
+
+struct FlightKind { char const* name; float room; float wobble; std::function<float(int t, float a)> path; }; // a: 0 to 1, differs per level
+inline std::vector<FlightKind> flights() {
+    auto wave = [](float t) { return std::sin(t); };
+    return {
+        {"climbing slowly", 40, 5, [](int t, float a) { return t * (0.08f + 0.2f * a); }},
+        {"climbing", 45, 5, [](int t, float a) { return t * (0.35f + 0.6f * a); }},
+        {"diving slowly", 40, 5, [](int t, float a) { return -t * (0.08f + 0.2f * a); }},
+        {"diving", 45, 5, [](int t, float a) { return -t * (0.35f + 0.6f * a); }},
+        {"small curves", 40, 5, [=](int t, float a) { return (10 + 14 * a) * wave(t / (28 + 20 * a)); }},
+        {"big curves", 45, 5, [=](int t, float a) { return (45 + 30 * a) * wave(t / (55 + 15 * a)); }},
+        {"steps up and down", 60, 5, [](int t, float a) { int k = t / 90; return (k % 2 ? 1.f : 0.f) * (25 + 30 * a); }},
+        {"level, then up", 45, 5, [](int t, float a) { return std::max(0, t - 200) * (0.3f + 0.5f * a); }},
+        {"level, then down", 45, 5, [](int t, float a) { return -std::max(0, t - 200) * (0.3f + 0.5f * a); }},
+        {"nothing near", 1000, 14, [=](int t, float a) { return 30 * wave(t / (40 + 30 * a)) + 12 * wave(t / 17.f); }},
+        {"level, roomy", 40, 6, [](int, float) { return 0.f; }},
+        {"level, tight", 9, 3, [](int, float) { return 0.f; }},
+    };
+}
+inline std::string size(float speed, bool mini, bool flip) { return "speed " + std::format("{}", speed) + (mini ? ", mini" : "") + (flip ? ", upside down" : ""); }
+
+// What the mod did to a flight that needed nothing.
+inline std::map<std::string, std::pair<int, int>> g_moved; // of clicks that get through: changed, all
+// Returns the share of clicks changed (up to the crash, if there is one); more than `allowed` is a failure.
+inline double sameClicks(Tester& k, Run const& got, Run const& want, char const* setting, double allowed = 0) {
+    ++k.st.checks;
+    size_t i = 0; while (i < got.sent.size() && i < want.sent.size() && got.sent[i].tick == want.sent[i].tick && got.sent[i].down == want.sent[i].down) ++i;
+    if (i == got.sent.size() && i == want.sent.size()) { g_moved[setting].second += static_cast<int>(want.sent.size()); return 0; }
+    int moved = 0; std::set<std::pair<int, bool>> a, b; for (auto& d : got.sent) a.insert({d.tick, d.down}); for (auto& d : want.sent) if (got.died < 0 || d.tick <= got.died) b.insert({d.tick, d.down});
+    for (auto& q : b) moved += !a.count(q);
+    g_moved[setting].first += moved; g_moved[setting].second += static_cast<int>(b.size());
+    float off = 0; for (size_t t = 0; t < std::min(got.path.size(), want.path.size()); ++t) off = std::max(off, std::abs(got.path[t].y - want.path[t].y));
+    int at = std::min(i < got.sent.size() ? got.sent[i].tick : 1 << 30, i < want.sent.size() ? want.sent[i].tick : 1 << 30);
+    std::string how = std::string(setting) + " changes " + std::to_string(moved) + " of " + std::to_string(b.size()) + " clicks from tick " + std::to_string(at) + ", up to " + std::to_string(static_cast<int>(off)) + " units off your way";
+    if (got.died >= 0) k.fail("kills a flight that survives", how + ", crash on tick " + std::to_string(got.died));
+    else if (allowed == 0 || moved > allowed * static_cast<double>(b.size())) k.fail("takes over what survives", how);
+    return static_cast<double>(moved) / static_cast<double>(std::max<size_t>(1, b.size()));
+}
+
+// Plays flights that survive on their own, and wants them back untouched. `make` gives the level for player i.
+inline void leaveAlone(CaseResult& st, std::function<Level(Pilot&, unsigned)> const& make, unsigned seed, char const* key, char const* what) {
+    int flown = 0;
+    for (unsigned i = 0; i < 60 && flown < 8; ++i) {
+        Pilot p; Level l = make(p, i);
+        auto f = fly(l, p, seed + i, kFlight + kBeyond, false); if (!f.lived) continue;
+        std::vector<Click> c; for (auto& q : f.clicks) if (q.tick < kFlight) c.push_back(q);
+        Run plain; for (auto& q : c) plain.sent.push_back({q.tick, q.down, 0});
+        bool fine = true;
+        { World w(l, false); size_t j = 0; for (int t = 0; t < kFlight; ++t) { std::vector<Click> now; while (j < c.size() && c[j].tick == t) now.push_back(c[j++]); w.tick(now); plain.path.push_back(w.g->m_player1->m_pos); } }
+        if (l.mode == Mode::Wave) {
+            Oracle o(l); std::vector<State> at(c.size()); size_t j = 0;
+            o.w.begin(); o.w.g->m_player1->m_holdingButtons[1] = false;
+            for (int t = 0; t < kFlight && j < c.size(); ++t) { std::vector<Click> now; if (c[j].tick == t) { grab(o.w, at[j]); now.push_back(c[j++]); } o.w.tick(now); }
+            for (j = 0; j < c.size() && fine; ++j) fine = o.fixable(at[j], c[j].tick, 0, c[j].down) == Can::Yes;
+        }
+        if (!fine) continue;
+        ++flown;
+        Tester k(l, 16, st); double allowed = 0; CaseResult aside;
+        if (l.mode == Mode::Wave) { Tester q(l, 16, aside); allowed = key ? sameClicks(q, q.play(c, kFlight), plain, "(same spams, Wave Spam off)", 1) : 1; }
+        if (key) k.with = {{key, 1}};
+        auto r = k.play(c, kFlight); k.where = "player " + std::to_string(seed + i); sameClicks(k, r, plain, what, allowed);
+    }
+    ++st.checks; if (flown < 3) { ++st.failed; st.why.push_back("only " + std::to_string(flown) + " survive: this tests nothing"); }
+}
+
+struct Shares { int runs = 0, none = 0, without = 0, with = 0, lost = 0; };
+inline void judgeHands(Tester& k, Level const& l, Pilot const& p, unsigned seed, char const* key, Shares& n, bool roomy = false) {
+    bool none = fly(l, p, seed, kFlight, false).lived; n.none += none;
+    auto off = fly(l, p, seed, kFlight, true);
+    // Wave, with the settings as they come: a spam that gets through by itself still gets through.
+    if (l.mode == Mode::Wave && none && !off.lived && roomy) { k.where = "player " + std::to_string(seed); k.fail("throws you off your spam", "gets through without the mod, crashes on tick " + std::to_string(off.died) + " with it"); }
+    auto on = fly(l, p, seed, kFlight, true, {{key, 1}});
+    ++n.runs; n.without += off.lived; n.with += on.lived; ++k.st.checks;
+    if (off.lived && !on.lived) { ++n.lost; k.where = "player " + std::to_string(seed); k.fail("throws you off", "gets through without it, crashes on tick " + std::to_string(on.died) + " with it"); }
+}
+inline std::map<std::string, Shares> g_shares; // printed at the end
+
+inline void addTakeovers() {
+    auto kinds = flights();
+    // ---- ship -----------------------------------------------------------------------------
+    for (size_t n = 0; n < kinds.size(); ++n) for (float speed : kSpeeds) for (int mini = 0; mini < 2; ++mini) for (int flip = 0; flip < 2; ++flip) {
+        auto kind = kinds[n];
+        unsigned salt = static_cast<unsigned>(n * 101 + mini * 7 + flip * 13 + static_cast<int>(speed * 100) * 1009 + g_fresh * 50021);
+        auto level = [=](Pilot& p, unsigned i) {
+            Rng r(salt + i * 7919); float a = static_cast<float>(ri(r, 0, 100)) / 100;
+            Level l = begin(kind.name, Mode::Ship, speed, mini, flip); l.free = true; l.floorY = -100000; l.y = 5000; l.ticks = kFlight;
+            for (int t = 0; t < kFlight + kBeyond + 60; ++t) p.path.push_back(l.y + kind.path(std::max(0, t - 40), a));
+            p.wobble = kind.wobble; p.rest = 4 + static_cast<int>(i % 5); p.spread = 2 + static_cast<int>(i % 9);
+            corridor(l, p.path, kind.room, 60, kFlight + kBeyond);
+            return l;
+        };
+        for (bool on : {false, true})
+            add(std::string(on ? "ship straight fly, leaves you alone: " : "ship, your own flying: ") + kind.name + ", " + size(speed, mini, flip), [=](CaseResult& st) {
+                leaveAlone(st, level, salt, on ? "ship-straight-fly" : nullptr, on ? "Straight Fly" : "The mod in ship");
+            });
+        add(std::string("ship straight fly, hands on: ") + kind.name + ", " + size(speed, mini, flip), [=](CaseResult& st) {
+            Shares n;
+            for (unsigned i = 0; i < 20; ++i) { Pilot p; Level l = level(p, i + 100); Tester k(l, 16, st); judgeHands(k, l, p, salt + i, "ship-straight-fly", n); }
+            auto& g = g_shares[std::string("Straight Fly, ") + kind.name]; g.runs += n.runs; g.none += n.none; g.without += n.without; g.with += n.with; g.lost += n.lost;
+        });
+    }
+    // Real straight fly: a level corridor that a player often doesn't get through.
+    for (float room : {4.f, 7.f, 11.f}) for (float speed : kSpeeds) for (int mini = 0; mini < 2; ++mini) for (int flip = 0; flip < 2; ++flip)
+        add("ship straight fly, helps: " + std::format("{}", room) + " units to spare, " + size(speed, mini, flip), [=](CaseResult& st) {
+            Shares n; Pilot p; p.wobble = room; p.rest = 4; p.spread = 5;
+            Level l = begin("straight fly", Mode::Ship, speed, mini, flip); l.free = true; l.floorY = -100000; l.y = 5000; l.ticks = kFlight;
+            p.path.assign(kFlight + kBeyond + 60, l.y); corridor(l, p.path, room, 100, kFlight + kBeyond);
+            Tester k(l, 16, st);
+            for (unsigned i = 0; i < 40; ++i) judgeHands(k, l, p, i + 1000u * static_cast<unsigned>(g_fresh), "ship-straight-fly", n);
+            ++st.checks; k.where = std::to_string(n.runs) + " players";
+            if (n.with <= n.without && n.without < n.runs) k.fail("doesn't help", std::to_string(n.without) + " get through without it, " + std::to_string(n.with) + " with it");
+            auto& g = g_shares["Straight Fly, corridor with " + std::format("{}", room) + " units to spare"]; g.runs += n.runs; g.none += n.none; g.without += n.without; g.with += n.with; g.lost += n.lost;
+        });
+    // ---- wave -----------------------------------------------------------------------------
+    // Spam along a line that goes level, up or down (clicks longer than let-gos), in a corridor with `room` ticks to spare.
+    for (int lean : {0, 2, -2}) for (int beat : {6, 9, 13}) for (float speed : kSpeeds) for (int mini = 0; mini < 2; ++mini) {
+        std::string what = std::string(lean ? lean > 0 ? "going up" : "going down" : "level") + ", every " + std::to_string(beat) + " ticks, " + size(speed, mini, false);
+        auto level = [=](Pilot& p, float room, double jitter) {
+            Level l = begin("spam", Mode::Wave, speed, mini); l.free = true; l.floorY = -100000; l.y = 5000; l.ticks = kFlight;
+            p.rise = xStep(speed) * (mini ? 2.f : 1.f); p.jitter = jitter;
+            float y = l.y, mid = 0; int t = 0, start = 40; bool up = false;
+            for (int b = start; b < kFlight + kBeyond + 60;) { p.beat.push_back(b); up = !up; b += p.beat.size() == 1 ? beat / 2 + 1 : beat + (up ? lean : -lean) / 2; }
+            size_t j = 0; up = false;
+            for (; t < kFlight + kBeyond + 60; ++t) { if (j < p.beat.size() && p.beat[j] == t) { up = !up; ++j; } p.path.push_back(y); y += up ? p.rise : -p.rise; }
+            // the walls follow the line, not every click
+            std::vector<float> line = p.path; for (int u = 0; u < static_cast<int>(line.size()); ++u) { mid = 0; int c = 0; for (int q = u - beat; q <= u + beat; ++q) if (q >= 0 && q < static_cast<int>(p.path.size())) { mid += p.path[q]; ++c; } line[u] = mid / c; }
+            corridor(l, line, (beat / 2.f + 1 + room) * p.rise, 60, kFlight + kBeyond);
+            return l;
+        };
+        for (bool on : {false, true})
+            add((on ? "wave spam, leaves you alone: " : "wave, your own spam: ") + what, [=](CaseResult& st) {
+                leaveAlone(st, [&](Pilot& p, unsigned i) { return level(p, 4.f + i % 6, 0.8); }, 1000u * static_cast<unsigned>(g_fresh), on ? "wave-spam" : nullptr, on ? "Wave Spam" : "The mod in wave spam");
+            });
+        add("wave spam, hands on: " + what, [=](CaseResult& st) {
+            Shares n;
+            for (unsigned i = 0; i < 20; ++i) { Pilot p; Level l = level(p, 4.f + i % 6, 0.8); Tester k(l, 16, st); judgeHands(k, l, p, 500 + i + 1000u * static_cast<unsigned>(g_fresh), "wave-spam", n, true); }
+            auto& g = g_shares[std::string("Wave Spam, roomy, ") + (lean ? lean > 0 ? "going up" : "going down" : "level")]; g.runs += n.runs; g.none += n.none; g.without += n.without; g.with += n.with; g.lost += n.lost;
+        });
+        add("wave spam, helps: " + what, [=](CaseResult& st) {
+            Shares n;
+            for (float room : {1.5f, 3.f}) for (unsigned i = 0; i < 20; ++i) { Pilot p; Level l = level(p, room, 1.5); Tester k(l, 16, st); judgeHands(k, l, p, i + 1000u * static_cast<unsigned>(g_fresh), "wave-spam", n); }
+            Level l; l.name = "spam"; Tester k(l, 16, st); k.where = std::to_string(n.runs) + " players"; ++st.checks;
+            if (n.with <= n.without && n.without < n.runs) k.fail("doesn't help", std::to_string(n.without) + " get through without it, " + std::to_string(n.with) + " with it");
+            auto& g = g_shares[std::string("Wave Spam, ") + (lean ? lean > 0 ? "going up" : "going down" : "level")]; g.runs += n.runs; g.none += n.none; g.without += n.without; g.with += n.with; g.lost += n.lost;
+        });
+    }
+}
