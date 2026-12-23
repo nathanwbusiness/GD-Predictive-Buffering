@@ -320,7 +320,7 @@ inline void addTakeovers() {
     // Dec 23, Ashley Wave Trials at 0.8%: a click every 20 ticks or so, "easy to pass without the mod on", but
     // with it the wave "goes like crazy all over the place". Between two clicks you always fly at a spike, so
     // "this crashes unless you click again" says nothing about a click: you do click again.
-    for (float speed : kSpeeds) for (int mini = 0; mini < 2; ++mini) for (int beat : {8, 12, 16, 20, 24}) for (int window : {16, 32}) for (int on = 0; on < 2; ++on)
+    for (float speed : kSpeeds) for (int mini = 0; mini < 2; ++mini) for (int beat : {8, 12, 16, 20, 24, 28}) for (int window : {16, 32}) for (int on = 0; on < 2; ++on)
         add(std::string("spike spam, ") + (on ? "Wave Spam on: " : "your own: ") + "every " + std::to_string(beat) + " ticks, window " + std::to_string(window) + ", " + size(speed, mini, false), [=](CaseResult& st) {
             float const s = xStep(speed), rise = s * (mini ? 2.f : 1.f), icon = mini ? 3.f : 5.f;
             int flown = 0; auto& g = g_shares[std::string("Spike spam, ") + (on ? "Wave Spam on" : "Wave Spam off") + ", window " + std::to_string(window)];
@@ -352,6 +352,70 @@ inline void addTakeovers() {
                 else if (moved) k.fail("breaks your rhythm", std::to_string(moved) + " of " + std::to_string(all) + " clicks moved more than 2 ticks");
             }
             ++st.checks; if (flown < 3) { ++st.failed; st.why.push_back("only " + std::to_string(flown) + " survive: this tests nothing"); }
+        });
+    // The real spot, from the level (x 435 to 525 is 0.8 to 0.97%), with Nathan's own clicks from the logs of
+    // Dec 23: where they let go first, and every change of the button after that, in ticks. The spikes move a
+    // little when you get close. Each try is also played a bit further left, right, up and down.
+    struct Try { float x, y; std::vector<int> clicks; };
+    static std::vector<Try> const tries{
+        {384.1f, 244.4f, {23, 49, 68, 91, 113, 147}},
+        {366.3f, 226.6f, {22, 45, 65, 89, 111, 131, 151, 172}},
+        {388.3f, 233.7f, {23, 48, 68, 86, 108, 137}},
+        {384.1f, 248.6f, {28, 52, 74, 93, 115, 144}},
+        {386.2f, 237.1f, {27, 52, 73, 93, 115, 142}},
+        {375.7f, 238.1f, {25, 48, 65, 88, 111, 137}},
+        {387.2f, 248.6f, {23, 50, 74, 95, 115, 141}},
+        {377.8f, 242.3f, {22, 46, 64, 85, 107, 136}},
+        {377.8f, 242.3f, {23, 47, 64, 87, 107, 131}},
+        {378.8f, 243.4f, {23, 41, 60, 83, 103, 121, 144}},
+        {385.1f, 246.5f, {29, 51, 76, 96, 119, 144}},
+        {367.3f, 230.8f, {24, 52, 66, 90, 112, 142}},
+        {389.3f, 250.7f, {24, 45, 67, 87, 111, 141}},
+        {390.3f, 242.3f, {27, 52, 73, 92, 114, 141}},
+        {382.0f, 242.1f, {24, 56, 75, 102, 125, 156}},
+        {379.9f, 242.3f, {23, 45, 62, 84, 106, 138}},
+        {377.8f, 242.3f, {24, 48, 63, 84, 104, 136}},
+        {384.1f, 245.5f, {24, 50, 74, 96, 117, 150}},
+        {366.3f, 230.8f, {24, 49, 68, 89, 111, 141}},
+        {375.7f, 239.2f, {30, 57, 71, 94, 116, 146}},
+        {371.5f, 231.9f, {25, 47, 69, 88, 108, 126, 146}},
+        {369.4f, 230.8f, {24, 47, 66, 88, 107, 125, 144, 166}},
+        {373.6f, 238.1f, {25, 46, 64, 86, 109, 141}},
+        {380.9f, 243.4f, {25, 57, 72, 93, 115, 147}},
+        {379.9f, 244.4f, {28, 50, 72, 92, 116, 146}},
+        {383.0f, 243.4f, {24, 49, 71, 93, 115, 149}},
+        {374.6f, 236.9f, {24, 49, 65, 86, 105, 127, 148}},
+        {375.7f, 238.1f, {24, 51, 69, 90, 112, 134}},
+        {387.2f, 243.4f, {25, 48, 70, 90, 111, 139}}};
+    for (auto [how, window, spam, far] : {std::tuple{"settings as they come", 16, 0, 60}, {"window 32", 32, 0, 60}, {"window 32, Wave Spam on, Far Gap 150", 32, 1, 150}})
+        add(std::string("spike spam, Ashley Wave Trials at 0.8%: ") + how, [=](CaseResult& st) {
+            auto& g = g_shares[std::string("Ashley at 0.8%, ") + how]; int flown = 0;
+            for (size_t n = 0; n < tries.size(); ++n) for (int dx : {-4, 0, 4}) for (int dy : {-4, 0, 4}) {
+                auto const& t = tries[n]; float const s = xStep(0.7f), from = t.x - 60 * s + static_cast<float>(dx);
+                Level l = begin("Ashley 0.8%", Mode::Wave, 0.7f); l.y = t.y + static_cast<float>(dy) - 60 * s; l.ticks = static_cast<int>((545 - from) / s);
+                auto put = [&](float x, bool top, float at, float by) {
+                    if (by) l.moves.push_back({l.objs.size(), at - from, by, 27.4f});
+                    l.objs.push_back({Type::Hazard, x - from, top ? 255.f : 195.f, 6, 12, 216, false, 0, false, top});
+                };
+                put(435, true, 0, 0); put(435, false, 405, 3); put(465, true, 435, -3); put(465, false, 0, 0);
+                put(495, true, 0, 0); put(495, false, 465, 3); put(525, true, 495, 9); put(525, false, 495, 9);
+                std::vector<Click> c{{0, true}, {60, false}}; for (int k : t.clicks) if (60 + k < l.ticks) c.push_back({60 + k, !c.back().down});
+                std::string const who = "try " + std::to_string(n + 1) + " of Nathan, " + std::to_string(dx) + "," + std::to_string(dy);
+                ++g.runs;
+                Tester k(l, window, st); k.with = {{"enabled", 0}}; forget(); if (k.play(c, l.ticks).died >= 0) continue;
+                ++g.none; ++flown;
+                std::array<bool, 2> lives{};
+                for (int on = 0; on <= spam; ++on) {
+                    k.with = {{"wave-spam", on}, {"far-gap", far}}; forget(); auto r = k.play(c, l.ticks); k.where = who; lives[on] = r.died < 0;
+                    if (on < spam) continue;
+                    ++st.checks; std::set<std::pair<int, bool>> sent; for (auto& d : r.sent) sent.insert({d.tick, d.down});
+                    int moved = 0, all = 0; for (size_t j = 4; j < c.size(); ++j) if (r.died < 0 || c[j].tick <= r.died) { ++all; bool same = false; for (int d = 0; d <= 2; ++d) same |= sent.count({c[j].tick + d, c[j].down}) > 0; moved += !same; }
+                    if (r.died >= 0) k.fail("kills a flight that survives", "crash on tick " + std::to_string(r.died) + ", " + std::to_string(moved) + " of " + std::to_string(all) + " clicks moved more than 2 ticks");
+                    else if (moved) k.fail("breaks your rhythm", std::to_string(moved) + " of " + std::to_string(all) + " clicks moved more than 2 ticks");
+                }
+                g.without += lives[0]; g.with += lives[1];
+            }
+            ++st.checks; if (flown < 20) { ++st.failed; st.why.push_back("only " + std::to_string(flown) + " survive: this tests nothing"); }
         });
     auto kinds = flights();
     // ---- ship -----------------------------------------------------------------------------
