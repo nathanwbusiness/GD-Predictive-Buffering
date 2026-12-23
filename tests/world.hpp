@@ -41,6 +41,7 @@ namespace test {
         float speed = 0.9f, x = 0, y = 105, floorY = 90;
         float portalY = 240;                  // flying modes start as if a portal stood here
         bool ground = true, free = false, dual = false, two = false, platformer = false;
+        bool old = false;                     // made before 2.2: keeps two of the game's old bugs
         double yVel = 0;
         int ticks = 500;
         // A teleport that picks one of several exits: nobody can know what a click there leads to.
@@ -139,7 +140,8 @@ namespace test {
             p->flipGravity(l.flip, true);
             p->m_yVelocity = l.yVel; p->m_isOnGround = p->m_touchingGround = l.ground;
             p->m_totalTime = 5; p->m_lastFlipTime = p->m_gameModeChangedTime = 0;
-            p->m_lastPosition = p->m_pos;
+            p->m_lastPosition = p->m_lastPlayerPos = p->m_pos;
+            p->m_fixGravityBug = !l.old;
         }
         World(Level const& l, bool mod) : level(&l), modded(mod) {
             g = mod ? static_cast<PlayLayer*>(new ModdedLayer()) : new PlayLayer();
@@ -160,6 +162,7 @@ namespace test {
                 q->m_pos = q->m_startPosition = {o.x, o.y}; q->m_box = {o.w, o.h}; q->m_rot = o.rot;
                 q->m_flipX = o.flipX; q->m_flipY = o.flipY; q->m_objectRadius = o.radius;
                 q->m_slopeUphill = o.uphill; q->m_slopeCeiling = o.ceiling; q->m_slopeIsHazard = o.deadly;
+                q->updateIsOriented();
                 if (auto* e = dynamic_cast<EffectGameObject*>(q)) {
                     e->m_isMultiActivate = o.multi; e->m_isMultiTriggered = o.multi; e->m_isTouchTriggered = o.type == Type::Modifier;
                     e->m_cameraIsFreeMode = o.free; e->m_cameraDisableGridSnap = o.noSnap; e->m_targetGroupID = o.target;
@@ -171,7 +174,7 @@ namespace test {
                     t->m_redirectForceEnabled = o.redirect > 0; t->m_redirectForceMod = o.redirect; t->m_redirectForceMin = o.redirectMin; t->m_redirectForceMax = o.redirectMax;
                 }
                 if (o.group) g->getGroup(o.group)->addObject(q);
-                g->m_widest = std::max(g->m_widest, o.w);
+                g->m_widest = std::max(g->m_widest, q->getObjectRect().size.width);
                 objs.emplace_back(q);
             }
             for (size_t i = 0; i < l.objs.size(); ++i)
@@ -179,7 +182,7 @@ namespace test {
             for (auto& o : objs) g->m_boxes.push_back(o.get());
             std::stable_sort(g->m_boxes.begin(), g->m_boxes.end(), [](auto* a, auto* b) { return a->m_pos.x < b->m_pos.x; });
             g->m_objects = new CCArray; for (auto* o : g->m_boxes) g->m_objects->addObject(o);
-            settings->m_twoPlayerMode = l.two; g->m_levelSettings = settings.get();
+            settings->m_twoPlayerMode = l.two; settings->m_fixRadiusCollision = !l.old; g->m_levelSettings = settings.get();
             g->m_player1 = mod ? new PIBPlayer() : new PlayerObject();
             g->m_player2 = mod ? new PIBPlayer() : new PlayerObject();
             for (auto* p : {g->m_player1, g->m_player2}) p->m_gameLayer = g;
@@ -312,7 +315,8 @@ namespace test {
         // "Safe" lasts well past the mod's look-ahead, "doomed" ends well inside it. In between: no verdict.
         static constexpr int kSafe = 150, kDoomed = 100;
 
-        explicit Oracle(Level const& l, int cap = 40000) : w(l, false), cap(cap) {}
+        bool turns = false; // turned objects: how the player is turned decides what they touch
+        explicit Oracle(Level const& l, int cap = 40000) : w(l, false), cap(cap) { for (auto& o : w.objs) turns |= o->m_shouldUseOuterOb; }
 
         uint64_t key(int t) {
             auto* p = w.g->m_player1; auto& g = w.g->m_gameState;
@@ -324,6 +328,7 @@ namespace test {
                 p->m_isRising, p->m_jumpBuffered, p->m_stateRingJump, p->m_stateJumpBuffered, p->m_statePreJump, p->m_touchedRing, p->m_touchedPad, p->m_isDashing, p->m_isAccelerating,
                 p->m_isOnSlope, p->m_wasTeleported, p->m_isOutOfBounds, g.m_isFreeMode, g.m_isDualMode, p->m_holdingButtons[1], p->m_touchingGround}) f = f * 2 + b;
             mix(f); mix(p->m_dashY); if (p->m_isRobot) mix(p->m_accelerationOrSpeed);
+            if (turns) { mix(std::round(p->m_rot * 4)); mix(p->m_rotationSpeed); }
             mix(recent(p->m_lastFlipTime, 0.2)); mix(recent(p->m_gameModeChangedTime, 0.2)); mix(recent(p->m_lastSpiderFlipTime, 0.04));
             if (p->m_isOnSlope) { mix(p->m_slopeVelocity); mix(recent(p->m_slopeStartTime, 0.1)); }
             mix(g.m_lastModeHeight); mix(g.m_flyCameraTargetY); mix(g.m_timeModRelated);

@@ -1,9 +1,10 @@
 #pragma once
+#define PIB_STUB_ROTATION 1 // the player turns here, and turned objects have turned hitboxes
 // Geometry Dash 2.2091's movement and collisions, rewritten from the game's own
 // code for the offline tests. Function and field names are the game's, so the
 // mod can use and hook them. Numbers and order of steps are the game's too.
-// Simplified: slopes (45 and 22.5 degrees, no rotated ones), rotation, blocks
-// with special flags. Left out: platformer mode, moving objects, all graphics.
+// Simplified: slopes (45 and 22.5 degrees, no rotated ones), blocks with
+// special flags, how the icon spins during a dash (an animation in the game). Left out: platformer mode, moving objects, all graphics.
 // Things the game draws, plays or counts are written to GJBaseGameLayer::m_fx,
 // so a test can see when the hidden player caused one.
 //
@@ -27,6 +28,35 @@ struct TeleportPortalObject;
 struct EffectGameObject;
 struct DashRingObject;
 
+// ---- turned boxes ---------------------------------------------------------------
+struct OBB2D { // 0x7b480: corners from the center, angle in radians, counterclockwise
+    CCPoint corner[4], axis[2];
+    double origin[2];
+    OBB2D(CCPoint c, float w, float h, float angle) {
+        float cs = std::cos(angle), sn = std::sin(angle);
+        CCPoint x{cs * w / 2, sn * w / 2}, y{-sn * h / 2, cs * h / 2};
+        corner[0] = {c.x - x.x - y.x, c.y - x.y - y.y}; corner[1] = {c.x + x.x - y.x, c.y + x.y - y.y};
+        corner[2] = {c.x + x.x + y.x, c.y + x.y + y.y}; corner[3] = {c.x - x.x + y.x, c.y - x.y + y.y};
+        for (int i = 0; i < 2; ++i) {
+            auto e = corner[i ? 3 : 1]; float ex = e.x - corner[0].x, ey = e.y - corner[0].y, n = ex * ex + ey * ey;
+            axis[i] = {ex / n, ey / n}; origin[i] = corner[0].x * axis[i].x + corner[0].y * axis[i].y;
+        }
+    }
+    bool overlaps1Way(OBB2D const& o) const { // 0x7bb70
+        for (int i = 0; i < 2; ++i) {
+            double lo = 1e30, hi = -1e30;
+            for (auto& c : o.corner) { double v = c.x * axis[i].x + c.y * axis[i].y; lo = std::min(lo, v); hi = std::max(hi, v); }
+            if (lo > 1 + origin[i] || hi < origin[i]) return false;
+        }
+        return true;
+    }
+    CCRect getBoundingRect() const {
+        float a = 1e30f, b = -1e30f, c = 1e30f, d = -1e30f;
+        for (auto& p : corner) { a = std::min(a, p.x); b = std::max(b, p.x); c = std::min(c, p.y); d = std::max(d, p.y); }
+        return {a, c, b - a, d - c};
+    }
+};
+
 // ---- objects ------------------------------------------------------------------
 struct GameObject : CCNode {
     GameObjectType m_objectType = GameObjectType::Decoration;
@@ -45,7 +75,21 @@ struct GameObject : CCNode {
     bool m_slopeIsHazard = false;
     int m_shines = 0;               // times it flashed
 
-    CCRect getObjectRect() const { return {m_pos.x - m_box.width / 2, m_pos.y - m_box.height / 2, m_box.width, m_box.height}; }
+    // Not at a right angle: the game tests the turned box itself (0x29e640). Solids, breakables,
+    // slopes and saws never count as turned; their box stays straight.
+    bool m_shouldUseOuterOb = false;
+    void updateIsOriented() {
+        bool never = m_objectType == GameObjectType::Decoration || m_objectType == GameObjectType::Solid ||
+            m_objectType == GameObjectType::Breakable || m_objectType == GameObjectType::Slope;
+        m_shouldUseOuterOb = !never && static_cast<int>(m_rot) % 90 != 0 && m_objectRadius <= 0;
+    }
+    OBB2D getOrientedBox() const { return {m_pos, m_box.width, m_box.height, -m_rot * 0.0174532924f}; }
+    CCRect getObjectRect() const {
+        if (m_shouldUseOuterOb) return getOrientedBox().getBoundingRect();
+        bool side = std::abs(static_cast<int>(m_rot)) % 180 == 90; // on its side: width and height swap
+        float w = side ? m_box.height : m_box.width, h = side ? m_box.width : m_box.height;
+        return {m_pos.x - w / 2, m_pos.y - h / 2, w, h};
+    }
     virtual CCPoint getStartPos() const { return m_startPosition; }
     virtual CCPoint getRealPosition() { return m_pos; }
     bool isFlipX() const { return m_flipX; }
@@ -137,6 +181,8 @@ template <class T, class U> T typeinfo_cast(U* u) { return dynamic_cast<T>(u); }
     X(float, m_platformMomentum, 0) X(double, m_platformRideTime, 0) X(bool, m_isOutOfBounds, false) X(float, m_fallStartY, 0) \
     X(bool, m_isAccelerating, false) X(double, m_accelerationOrSpeed, 0) X(CCPoint, m_lastPortalPos, {}) \
     X(GameObject*, m_lastActivatedPortal, nullptr) X(GameObject*, m_collidedObject, nullptr) \
+    X(CCPoint, m_lastPlayerPos, {}) X(float, m_rotationSpeed, 0) X(float, m_rotateSpeed, 0) \
+    X(bool, m_isRotating, false) X(bool, m_isBallRotating, false) X(bool, m_ballSpinning, false) \
     X(double, m_collidedTopMinY, 0) X(double, m_collidedBottomMaxY, 0) X(CCPoint, m_lastPosition, {})
 
 struct PlayerData {
@@ -158,6 +204,7 @@ struct PlayerObject : GameObject, PlayerData {
     bool m_isLocked = false;
     CCPoint m_position;                       // written once a frame
     bool m_disablePlayerSqueeze = false, m_enable22Changes = true, m_enableImpulseFix = true;
+    bool m_fixGravityBug = true;              // off in old levels: upside down, "falling" is worked out wrong
     std::map<int, bool> m_holdingButtons;
     CCDictionary *m_collisionLogTop = new CCDictionary, *m_collisionLogBottom = new CCDictionary,
                  *m_collisionLogLeft = new CCDictionary, *m_collisionLogRight = new CCDictionary;
@@ -235,11 +282,25 @@ struct PlayerObject : GameObject, PlayerData {
     CCRect getObjectRect() const { return getObjectRect(1.f, 1.f); }
     CCRect getObjectRect(float kx, float ky) const { float s = boxSize(); return {m_pos.x - s * kx / 2, m_pos.y - s * ky / 2, s * kx, s * ky}; }
     void setYVelocity(double v) { double whole = std::trunc(v); m_yVelocity = v == whole ? v : whole + std::round((v - whole) * 1000.0) / 1000.0; }
-    bool playerIsFalling() const { return m_isUpsideDown ? m_yVelocity > -2 * m_gravity : m_yVelocity < 2 * m_gravity; }
+    bool playerIsFalling() const { // 0x4f86d0
+        if (!m_isUpsideDown) return m_yVelocity < 2 * m_gravity;
+        return m_yVelocity > (m_fixGravityBug || m_isPlatformer || m_isSwing ? -2 : 2) * m_gravity;
+    }
     void setMode(bool& flag, bool on, GameObjectType type, bool halve, bool noEffects);
     void updateJump(double dt);
+    // ---- how the icon turns (gd_physics.hpp)
+    void updateRotation(float dt);
+    void updateRotation(float dt, float to);
+    void updateShipRotation(float dt);
+    float convertToClosestRotation(float r);
+    void stopRotation() { m_isRotating = m_ballSpinning = m_isBallRotating = false; m_rotationSpeed = 0; }
+    void runNormalRotation();
+    void runBallRotation(float speed);
+    void runBallRotation2();
+    void jumpRotation() { if (m_isBall) runBallRotation2(); else { stopRotation(); runNormalRotation(); } }
     double jumpVelocity(double k) const;
-    void boostPlayer(double v) { m_isRising = true; m_touchingGround = m_isOnGround = false; m_isAccelerating = true; setYVelocity(v); }
+    void boostPlayer(double v) { m_isRising = true; m_touchingGround = m_isOnGround = false; m_isAccelerating = true; setYVelocity(v);
+        if (cube()) { m_ballSpinning = m_isBallRotating = false; m_isRotating = true; m_rotationSpeed = (m_isUpsideDown ? 180.f : -180.f) / (mini() ? 0.666666687f : 0.866666675f); } }
     void hitGroundNoJump(GameObject* o) { bool g = m_isOnGround, t = m_touchingGround; double l = m_lastLandTime; hitGround(o, true); m_isOnGround = g; m_touchingGround = t; m_lastLandTime = l; }
     void clearLogs();
     void die(GameObject* by);                 // a wall, a block's side or a squeeze
@@ -250,7 +311,7 @@ struct PlayerObject : GameObject, PlayerData {
 };
 // ---- layer -------------------------------------------------------------------------
 struct LevelStub { std::string m_levelName = "offline"; };
-struct LevelSettingsStub { bool m_twoPlayerMode = false; };
+struct LevelSettingsStub { bool m_twoPlayerMode = false, m_fixRadiusCollision = false; };
 struct GJGameState {
     bool m_isDualMode = false, m_isFreeMode = false, m_disableCameraGridSnap = false, m_flyGroundActive = false, m_isFlipped = false;
     bool m_unlinkDualGravity = false;

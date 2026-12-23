@@ -55,8 +55,9 @@ inline void PlayerObject::updateJump(double dt) { // dt: 0.225 for a full tick
         double v = m_yVelocity * f;
         if (v > lo && v < hi) m_isAccelerating = false;
         if (m_isShip) {
-            bool lift = m_jumpBuffered && (!m_isAccelerating || v < 0);
-            double k = lift ? -1.0 : falling ? 0.8 : 1.2;
+            // Boosted (a red orb) and on the way down, it lifts even with the button up (0x4ea846).
+            bool lift = m_isAccelerating ? v < 0 && (m_jumpBuffered || falling) : m_jumpBuffered;
+            double k = lift ? -1.0 : m_jumpBuffered || falling ? 0.8 : 1.2;
             double m = m_jumpBuffered && falling ? 0.5 : 0.4;
             v = keepIn(v - 0.958199 * (lift ? 1.0 : m_gravityMod) * dt * k * m / size);
         } else if (m_isBird) {
@@ -64,9 +65,9 @@ inline void PlayerObject::updateJump(double dt) { // dt: 0.225 for a full tick
                 m_stateRingJump = false;
                 double top = mini() ? 8 * 0.85 : 7.0;
                 v = std::max(v, gdp::slopeBoost(this, top, top, 0.5));
-                m_isOnGround = false; m_isRising = true;
+                m_isOnGround = false;
                 incrementJumps();
-                falling = false;
+                setYVelocity(v * f); falling = playerIsFalling();
             }
             v = keepIn(v - 0.958199 * m_gravityMod * dt * 0.5 * (falling ? 0.8 : 1.2) / size);
         } else { // swing
@@ -92,6 +93,7 @@ inline void PlayerObject::updateJump(double dt) { // dt: 0.225 for a full tick
         if (m_isSpider) { spiderTestJump(true); incrementJumps(); }
         else {
             m_isRising = true; m_touchingGround = m_isOnGround = false;
+            if (cube() && !m_isDashing) jumpRotation();
             double k = m_isRobot ? 0.5 : 1.0, top = jumpVelocity(k);
             setYVelocity(gdp::slopeBoost(this, top, top, 0.25) * f);
             if (m_isBall) {
@@ -109,6 +111,7 @@ inline void PlayerObject::updateJump(double dt) { // dt: 0.225 for a full tick
         if (playerIsFalling()) m_isOnGround = false;
         setYVelocity(std::max((m_yVelocity * f) - g * dt, -15.0) * f);
         if (playerIsFalling() && std::abs(m_yVelocity) > 4) m_touchingGround = false;
+        if (m_yVelocity * f < -0.25 && cube() && !m_isRotating && !m_isOnSlope && !m_isDashing) jumpRotation(); // off an edge
     }
     m_wasJumpBuffered = m_jumpBuffered;
     m_wasRobotJump = m_touchedPad;
@@ -128,6 +131,72 @@ inline void PlayerObject::update(float dt) {
     // The press counts for orbs from here to the next update.
     m_stateJumpBuffered = m_jumpBuffered; m_statePreJump = m_stateRingJump;
     m_touchedRing = m_touchedCustomRing = m_touchedGravityPortal = m_brokeBlockSincePress = false;
+}
+
+// ---- how the icon turns ------------------------------------------------------------
+// Only turned objects care: they're tested against the player's own turned box.
+namespace gdp {
+    inline float slerp(float a, float b, float t) { // 0x84c80
+        float s1 = std::sin(a / 2), c1 = std::cos(a / 2), s2 = std::sin(b / 2), c2 = std::cos(b / 2), d = c1 * c2 + s1 * s2;
+        if (d < 0) { d = -d; s2 = -s2; c2 = -c2; }
+        float k1 = 1 - t, k2 = t;
+        if (1 - d > 0.0001f) { float w = std::acos(d), s = std::sin(w); k1 = std::sin(w * k1) / s; k2 = std::sin(w * k2) / s; }
+        return 2 * std::atan2(s1 * k1 + s2 * k2, c1 * k1 + c2 * k2);
+    }
+}
+inline void PlayerObject::runNormalRotation() { // 0x4eb4d0
+    if (flying() || m_isRobot || m_isSpider || m_isDashing) return;
+    m_isRotating = true;
+    m_rotationSpeed = (m_isUpsideDown ? -180.f : 180.f) / (mini() ? 0.333333343f : 0.433333337f);
+}
+namespace gdp {
+    inline float ballTime(PlayerObject const* p) {
+        float v = p->m_playerSpeed;
+        return (p->mini() ? 0.8f : 1.f) * (v == 0.7f ? 1.24056375f : v == 1.1f ? 0.804243445f : v == 1.3f ? 0.665769279f : v == 1.6f ? 0.540937483f : 1.f);
+    }
+}
+inline void PlayerObject::runBallRotation(float speed) { // 0x4eb600
+    if (m_isDashing || m_isPlatformer) return;
+    m_isBallRotating = speed != 1; m_rotateSpeed = speed;
+    m_rotationSpeed = (m_isUpsideDown ? -120.f : 120.f) / (0.2f * gdp::ballTime(this));
+    m_isRotating = true;
+}
+inline void PlayerObject::runBallRotation2() { // 0x4eb730
+    if (m_isDashing) return;
+    m_ballSpinning = true;
+    m_rotationSpeed = (m_isUpsideDown ? 340.f : -340.f) / (0.8f * gdp::ballTime(this));
+}
+inline float PlayerObject::convertToClosestRotation(float r) { // 0x4eb3b0: a cube settles on the nearest side
+    if (!cube() || m_isDashing) return r;
+    float now = static_cast<float>(static_cast<int>(m_rot) % 360), before = r;
+    if (r > now) do { before = r; r -= 90; } while (r > now);
+    else if (now > r) do { before = r; r += 90; } while (now > r);
+    return std::abs(now - before) > std::abs(now - r) ? r : before;
+}
+inline void PlayerObject::updateRotation(float dt, float to) { // 0x4ef5b0
+    if (m_isDashing) return;
+    float k = m_playerSpeed * 0.174999997f;
+    if (m_isShip) k *= 0.5f;
+    else if (!flying() && !m_isBall && m_isOnGround && !m_isOnSlope && !m_wasOnSlope) k *= 3;
+    setRotation(gdp::slerp(m_rot * 0.0174532924f, to * 0.0174532924f, std::min(dt, k * dt)) * 57.2957802f);
+}
+inline void PlayerObject::updateShipRotation(float dt) { // 0x4eefa0
+    if (m_isOnSlope || m_isDashing) return;
+    float dx = m_pos.x - m_lastPlayerPos.x, dy = -(m_pos.y - m_lastPlayerPos.y);
+    if (dx * dx + dy * dy < 1.2f * dt) return;
+    float to = std::atan2(dy, dx), k = m_isDart ? (mini() ? 0.4f : 0.25f) : 0.15f;
+    if (m_isBird) { to *= -0.4f; to = m_isUpsideDown ? std::min(0.1f, to) : std::max(-0.1f, to); k = 0.07f; }
+    setRotation(gdp::slerp(m_rot * 0.0174532924f, to, std::min(dt, k * dt)) * 57.2957802f);
+}
+inline void PlayerObject::updateRotation(float dt) { // 0x4ef390, once a tick after the collisions
+    if (m_isDashing) return;
+    if (!m_isBall) {
+        if (m_isOnSlope) updateRotation(dt, convertToClosestRotation(m_slopeAngleRadians * (m_slopeIsDownhill != m_isUpsideDown ? 57.2957802f : -57.2957802f)));
+        else if (flying()) updateShipRotation(dt);
+        else if (m_isOnGround && m_yVelocity * flip() >= -0.25 && !m_wasOnSlope) { stopRotation(); updateRotation(dt, convertToClosestRotation(0)); }
+        else if ((m_isRobot || m_isSpider) && !m_wasOnSlope) updateRotation(dt * 0.5f, 0);
+    }
+    if (m_rotationSpeed != 0) setRotation(m_rot + dt / 60 * m_rotationSpeed * (m_isBallRotating && m_isBall ? m_rotateSpeed : 1));
 }
 
 // ---- the button -----------------------------------------------------------------
@@ -155,7 +224,7 @@ inline bool PlayerObject::pushButton(PlayerButton b) {
 inline bool PlayerObject::releaseButton(PlayerButton b) {
     m_holdingButtons[static_cast<int>(b)] = false;
     if (m_isLocked || b != PlayerButton::Jump) return false;
-    m_jumpBuffered = false; m_touchedPad = true;
+    m_jumpBuffered = m_stateRingJump = false; m_touchedPad = true;
     if (m_isDashing) stopDashing();
     return true;
 }
@@ -170,6 +239,11 @@ inline void PlayerObject::setMode(bool& flag, bool on, GameObjectType type, bool
     m_gameModeChangedTime = m_totalTime;
     if (on) switchedToMode(type);
     flag = on;
+    stopRotation();
+    if (type == GameObjectType::ShipPortal || type == GameObjectType::UfoPortal || type == GameObjectType::WavePortal || on) {
+        if (type != GameObjectType::BallPortal) setRotation(0);
+    }
+    if (!on && (type == GameObjectType::BallPortal || type == GameObjectType::SwingPortal)) setRotation(m_isUpsideDown ? 180 : 0);
     if (halve) setYVelocity(m_yVelocity * 0.5);
     if (halve) m_isOnGround = m_touchingGround = false;
     if (on && (type == GameObjectType::RobotPortal || type == GameObjectType::SpiderPortal)) m_accelerationOrSpeed = 1.5;
@@ -208,17 +282,20 @@ inline void PlayerObject::flipGravity(bool flip, bool noEffects) {
         if (!noEffects) spawnPortalCircle({255, 255, 0}, 50);
     }
     m_isOnGround = false;
+    if (m_isBall) { stopRotation(); runBallRotation2(); }
 }
 inline void PlayerObject::togglePlayerScale(bool small, bool noEffects) {
     float to = small ? 0.6f : 1.f;
     if (m_vehicleSize == to) return;
     m_vehicleSize = to;
     if (!noEffects && !m_maybeReducedEffects) spawnScaleCircle();
+    if (m_isBall && m_isRotating && !m_isDashing) { stopRotation(); runBallRotation(1); }
 }
 
 // ---- dash ----------------------------------------------------------------------
 inline void PlayerObject::startDashing(DashRingObject* ring) {
     if (m_isDashing) return;
+    stopRotation();
     m_isDashing = true; m_dashRing = ring; m_dashStartTime = m_totalTime; m_lastLandTime = 0;
     double a = -ring->getRotation() + (ring->isFlipX() ? 180 : 0);
     a = std::remainder(a, 360.0);
@@ -230,7 +307,7 @@ inline void PlayerObject::startDashing(DashRingObject* ring) {
     updateDashArt();
     if (m_playEffects) fx("dash fire");
 }
-inline void PlayerObject::stopDashing() { m_isDashing = false; m_dashRing = nullptr; m_lastLandTime = 0; updatePlayerArt(); }
+inline void PlayerObject::stopDashing() { m_isDashing = false; m_dashRing = nullptr; m_lastLandTime = 0; if (m_isBall) runBallRotation(1); updatePlayerArt(); }
 
 // ---- orbs and pads -----------------------------------------------------------------
 inline void PlayerObject::ringJump(RingObject* ring, bool) {
@@ -269,6 +346,7 @@ inline void PlayerObject::ringJump(RingObject* ring, bool) {
             double v = m_isSpider ? 16.5 : m_isBird ? 14 * 0.8 : m_isShip || m_isDart || m_isSwing ? 14 : 15;
             setYVelocity(-v * flip()); m_isAccelerating = true; m_isOnGround = m_touchingGround = false;
             if (m_isBall || m_isSwing) m_jumpBuffered = false;
+            if (!m_isDashing) jumpRotation();
         } else {
             m_isRising = true; m_touchingGround = m_isOnGround = false;
             double k = 1;
@@ -286,6 +364,7 @@ inline void PlayerObject::ringJump(RingObject* ring, bool) {
             else if (m_isSwing) { m_yVelocity *= 0.6; m_jumpBuffered = false; }
             m_isAccelerating = type == GameObjectType::RedJumpRing;
             m_accelerationOrSpeed = 1.5;
+            if (!m_isDashing) jumpRotation();
             if (type == GameObjectType::GravityRing) flipNow();
         }
     }
@@ -300,6 +379,7 @@ inline void PlayerObject::propellPlayer(float mod, bool, int) {
     setYVelocity(16.0 * mod * flip() * (mini() ? 0.8 : 1));
     if (m_isBall || m_isSpider || m_isSwing) setYVelocity(m_yVelocity * 0.6);
     m_lastGroundedPos = m_pos;
+    if (!m_isDashing) { stopRotation(); if (m_isBall) runBallRotation(1); else runNormalRotation(); }
 }
 inline void PlayerObject::bumpPlayer(float mod, int type, bool noEffects, GameObject* o) {
     m_touchedPad = true;
@@ -365,6 +445,11 @@ inline void PlayerObject::hitGround(GameObject* o, bool) {
     m_isRising = false; m_isAccelerating = false;
     m_preLastGroundObject = m_lastGroundObject; m_lastGroundObject = o;
     m_lastGroundedPos = m_pos;
+    if (!m_isBall) { if (m_isRotating || m_wasOnSlope) stopRotation(); }
+    else {
+        if ((m_isBallRotating && !m_isOnSlope) || m_ballSpinning) stopRotation();
+        if (!m_isRotating && !m_isDashing) { stopRotation(); runBallRotation(1); }
+    }
     if (!m_wasTouchingGround && m_gameLayer) m_gameLayer->gameEventTriggered(GJGameEvent::Landing, 0, m_uniqueID);
 }
 inline void PlayerObject::updateCollide(bool head, double y, GameObject* o) {
@@ -709,11 +794,22 @@ inline void GJBaseGameLayer::bumpPlayer(PlayerObject* p, EffectGameObject* o) {
     gameEventTriggered(GJGameEvent::PadActivated, 0, p->m_uniqueID);
 }
 
-// Saws are circles.
-inline bool circleMiss(GameObject* o, CCRect me) {
-    if (o->m_objectRadius <= 0) return false;
-    float x = std::clamp(o->m_pos.x, me.getMinX(), me.getMaxX()), y = std::clamp(o->m_pos.y, me.getMinY(), me.getMaxY());
-    return std::hypot(x - o->m_pos.x, y - o->m_pos.y) > o->m_objectRadius;
+// Saws are circles (0x318cd0). Old levels only look at your middle and corners.
+inline bool circleMiss(GameObject* o, PlayerObject* p) {
+    float R = o->m_objectRadius;
+    CCRect me = p->getObjectRect(); CCPoint c = o->m_pos;
+    auto far = [&](float x, float y) { return std::hypot(x - c.x, y - c.y); };
+    if (p->m_gameLayer->m_levelSettings && p->m_gameLayer->m_levelSettings->m_fixRadiusCollision) return far(p->m_pos.x, p->m_pos.y) > R + me.size.width * 0.5f;
+    if (c.x >= me.getMinX() && c.x <= me.getMaxX() && c.y >= me.getMinY() && c.y <= me.getMaxY()) return false;
+    for (float x : {me.getMinX(), me.getMaxX()}) for (float y : {me.getMinY(), me.getMaxY()}) if (far(x, y) < R) return false;
+    return true;
+}
+// Turned objects are tested against your turned box (0x31bedc, 0x31bbd8).
+inline bool turnedMiss(GameObject* o, PlayerObject* p) {
+    if (!o->m_shouldUseOuterOb) return false;
+    auto r = p->getObjectRect();
+    OBB2D me(p->m_pos, r.size.width, r.size.height, -p->m_rot * 0.0174532924f), it = o->getOrientedBox();
+    return !it.overlaps1Way(me) || !me.overlaps1Way(it);
 }
 inline void GJBaseGameLayer::collisionCheckObjects(PlayerObject* p, std::vector<GameObject*>* objs, int n, float) {
     // GD reads your box once. Only slopes, teleport portals and teleport orbs make it read it
@@ -729,9 +825,10 @@ inline void GJBaseGameLayer::collisionCheckObjects(PlayerObject* p, std::vector<
         if (o->m_objectType == GameObjectType::Hazard || o->m_objectType == GameObjectType::AnimatedHazard) { m_hazardCollisionObjects.push_back(o); continue; }
         auto box = o->getObjectRect();
         if (o->m_objectType == GameObjectType::Slope) box = {box.getMinX(), box.getMinY() - 4, box.size.width, box.size.height + 8};
-        if (!me.intersectsRect(box)) continue;
+        // A saw's circle takes the place of the boxes.
+        if (o->m_objectRadius > 0 ? circleMiss(o, p) : !me.intersectsRect(box)) continue;
+        if (turnedMiss(o, p)) continue;
         again = o->m_objectType == GameObjectType::Slope || o->m_objectType == GameObjectType::TeleportPortal || o->m_objectType == GameObjectType::TeleportOrb;
-        if (circleMiss(o, p->getObjectRect())) continue;
         auto* e = dynamic_cast<EffectGameObject*>(o);
         auto portal = [&] { p->m_lastPortalPos = o->getPosition(); p->m_lastActivatedPortal = o; };
         auto done = [&] { o->playShineEffect(); e->activatedByPlayer(p); gameEventTriggered(GJGameEvent::PortalActivated, 0, p->m_uniqueID); };
@@ -787,7 +884,9 @@ inline void GJBaseGameLayer::collisionCheckObjects(PlayerObject* p, std::vector<
                 if (!canBeActivatedByPlayer(p, e)) break;
                 portal(); e->activatedByPlayer(p);
                 if (o->isFacingDown() != p->m_isUpsideDown) p->flipGravity(!p->m_isUpsideDown, true);
-                p->spiderTestJump(true); p->playBumpEffect(44, o);
+                p->spiderTestJump(true);
+                if (p->cube() || p->m_isRobot) p->setRotation(p->m_isUpsideDown ? 180 : 0);
+                p->playBumpEffect(44, o);
                 if (p->m_isDead) return;
                 break;
             case GameObjectType::Modifier: playerTouchedTrigger(p, e); break;
@@ -849,7 +948,7 @@ inline int GJBaseGameLayer::checkCollisions(PlayerObject* p, float dt, bool igno
     float reach = 40 + m_widest / 2;
     auto it = std::lower_bound(m_boxes.begin(), m_boxes.end(), p->m_pos.x - reach, [](GameObject* o, float x) { return o->m_pos.x < x; });
     for (; it != m_boxes.end() && (*it)->m_pos.x < p->m_pos.x + reach; ++it)
-        if (std::abs((*it)->m_pos.x - p->m_pos.x) <= (*it)->m_box.width / 2 + 40) near.push_back(*it);
+        if (std::abs((*it)->m_pos.x - p->m_pos.x) <= (*it)->getObjectRect().size.width / 2 + 40) near.push_back(*it);
     if (!near.empty()) collisionCheckObjects(p, &near, static_cast<int>(near.size()), dt);
     if (p->m_isDead) return 1;
     for (size_t i = m_solidCollisionObjects.size(); i-- > 0;) {
@@ -859,7 +958,7 @@ inline int GJBaseGameLayer::checkCollisions(PlayerObject* p, float dt, bool igno
     }
     if (!ignoreDamage)
         for (auto* o : m_hazardCollisionObjects)
-            if (p->getObjectRect().intersectsRect(o->getObjectRect()) && !circleMiss(o, p->getObjectRect())) { destroyPlayer(p, o); return 1; }
+            if ((o->m_objectRadius > 0 ? !circleMiss(o, p) : p->getObjectRect().intersectsRect(o->getObjectRect())) && !turnedMiss(o, p)) { destroyPlayer(p, o); return 1; }
     p->postCollision();
     return 0;
 }
@@ -904,5 +1003,6 @@ inline void GJBaseGameLayer::gameTick(float dt, bool lastTick) {
     m_player1->update(dt);
     checkCollisions(m_player1, dt, false);
     if (dualBefore && g.m_isDualMode) { m_player2->update(dt); checkCollisions(m_player2, dt, false); }
+    for (auto* p : ps) { p->m_lastRotation = p->m_rot; p->updateRotation(dt); p->m_lastPlayerPos = p->m_pos; } // 0x341382
     ++m_tick;
 }

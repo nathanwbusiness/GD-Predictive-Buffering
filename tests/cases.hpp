@@ -95,6 +95,27 @@ inline std::vector<Kind> kinds() {
     return k;
 }
 
+// The same at an angle. The game tests those with their turned box against the player's own
+// turned box, so how the icon is turned decides the tick you touch them.
+inline std::vector<Kind> turnedKinds() {
+    std::vector<Kind> k;
+    auto up = [](Level const& l, float h) { return ground(l) + (l.flip ? -h : h); };
+    auto angle = [](Rng& r) { return static_cast<float>(ri(r, 1, 5) * 15 * (ri(r, 0, 1) ? 1 : -1)); }; // 15 to 75 degrees either way
+    auto add = [&](char const* n, Type t, int id, float w, float h, int low, int high) {
+        k.push_back({n, [=](Level& l, float x, Rng& r) { Obj o{t, x, up(l, static_cast<float>(ri(r, low, high)) * 15), w, h, id}; o.rot = angle(r); o.multi = ri(r, 0, 4) == 0; l.objs.push_back(o); }});
+    };
+    add("turned upside down portal", Type::InverseGravityPortal, 11, 25, 75, 2, 8); add("turned gravity back portal", Type::NormalGravityPortal, 10, 25, 75, 2, 8);
+    add("turned gravity switch portal", Type::GravityTogglePortal, 2926, 25, 75, 2, 8);
+    add("turned ship portal", Type::ShipPortal, 13, 34, 86, 2, 6); add("turned ball portal", Type::BallPortal, 47, 34, 86, 2, 6);
+    add("turned wave portal", Type::WavePortal, 660, 34, 86, 2, 6); add("turned cube portal", Type::CubePortal, 12, 34, 86, 2, 6);
+    add("turned mini portal", Type::MiniSizePortal, 101, 31, 90, 2, 6); add("turned speed 3x", Type::Modifier, 203, 65, 56, 1, 6);
+    add("turned yellow orb", Type::YellowJumpRing, 36, 36, 36, 1, 6); add("turned blue orb", Type::GravityRing, 84, 36, 36, 1, 6);
+    add("turned dash orb", Type::DashRing, 1704, 36, 36, 1, 6); add("turned yellow pad", Type::YellowJumpPad, 35, 25, 6, 1, 4);
+    add("turned spike", Type::Hazard, 8, 6, 12, 1, 6);
+    k.push_back({"turned long spikes", [=](Level& l, float x, Rng& r) { for (int i = 0; i < 3; ++i) { Obj o{Type::Hazard, x + 45.f * i, up(l, static_cast<float>(ri(r, 0, 7)) * 15), 10, 40, 8}; o.rot = angle(r); l.objs.push_back(o); } }});
+    return k;
+}
+
 // Dangers after the object: this is what clicks get judged by.
 inline void dangers(Level& l, float x, Rng& r, int n) {
     float g = ground(l);
@@ -167,11 +188,42 @@ inline void addTests() {
             sweep(l, st, 14, 120, seed == 1 ? 10 : 45, 16, 4);
         });
 
+    // ---- the same at an angle
+    auto turned = turnedKinds();
+    for (size_t k = 0; k < turned.size(); ++k) for (auto m : kModes) for (int seed = 1; seed <= 2; ++seed)
+        add("turned " + std::string(name(m)) + ": " + turned[k].name + " " + std::to_string(seed), [=, kind = turned[k]](CaseResult& st) {
+            Level l = madeUp(std::string(name(m)) + " " + kind.name, m, kind, 5000 + static_cast<int>(k) * 40 + static_cast<int>(m) * 5 + seed + g_fresh * 10007);
+            sweep(l, st, 14, 120, seed == 1 ? 10 : 45, 16, 4);
+        });
+    // ---- levels from before 2.2 keep two old bugs: saws only look at your corners, and upside down "falling" is off
+    for (auto m : kModes) for (char const* what : {"saw", "gravity switch portal"}) for (int seed = 1; seed <= 2; ++seed)
+        add("old level " + std::string(name(m)) + ": " + what + " " + std::to_string(seed), [=](CaseResult& st) {
+            for (auto& kind : kinds()) if (std::string(kind.name) == what) {
+                Level l = madeUp(std::string(name(m)) + " " + what, m, {what, [&](Level& l, float x, Rng& r) { l.old = true; kind.put(l, x, r); }}, 9000 + (what[0] == 's' ? 0 : 50) + static_cast<int>(m) * 5 + seed + g_fresh * 10007);
+                sweep(l, st, 14, 120, seed == 1 ? 10 : 45, 16, 4);
+            }
+        });
+
     // ---- several clicks in a row through made-up levels with a bit of everything
     for (auto m : kModes) for (int seed = 1; seed <= 25; ++seed) add(std::string("mixed ") + name(m) + ": " + std::to_string(seed), [=, seed = seed + g_fresh * 1000](CaseResult& st) {
         static auto const all = kinds();
         Rng r(static_cast<unsigned>(seed * 77 + static_cast<int>(m) * 10007));
         Level l = begin(std::string("mixed ") + name(m) + " " + std::to_string(seed), m, kSpeeds[r() % 5], r() % 3 == 0, r() % 3 == 0);
+        float x = 150;
+        for (int i = 0; i < 4; ++i) { all[r() % all.size()].put(l, x, r); dangers(l, x, r, 1); x += static_cast<float>(ri(r, 200, 380)); }
+        l.ticks = 450;
+        Oracle o(l, 15000); Tester k(l, ri(r, 0, 1) ? 16 : 24, st);
+        for (int run = 0; run < 6; ++run) {
+            std::vector<Click> c; int t = ri(r, 12, 60); bool down = true;
+            while (t < 420) { c.push_back({t, down}); down = !down; t += down ? ri(r, 6, 70) : ri(r, 2, 40); }
+            k.full(c, o);
+        }
+    });
+
+    for (auto m : kModes) for (int seed = 1; seed <= 10; ++seed) add(std::string("mixed turned ") + name(m) + ": " + std::to_string(seed), [=, seed = seed + g_fresh * 1000](CaseResult& st) {
+        static auto const all = turnedKinds();
+        Rng r(static_cast<unsigned>(seed * 83 + static_cast<int>(m) * 10007));
+        Level l = begin(std::string("mixed turned ") + name(m) + " " + std::to_string(seed), m, kSpeeds[r() % 5], r() % 3 == 0, r() % 3 == 0);
         float x = 150;
         for (int i = 0; i < 4; ++i) { all[r() % all.size()].put(l, x, r); dangers(l, x, r, 1); x += static_cast<float>(ri(r, 200, 380)); }
         l.ticks = 450;
@@ -296,6 +348,27 @@ inline void addTests() {
         float x = 60 * s, y = 200 - 60 * s;
         for (int i = 2; i < 13; ++i) { l.objs.push_back(block(x + 20.f * i + 34, y + 20.f * i, 20, 20)); l.objs.push_back(block(x + 20.f * i - 34, y + 20.f * i, 20, 20)); }
         return l; }, 36, 70, 400, 24, 64);
+    // Nathan, Dec 23: the wave lets go one tick before a gravity portal and misses it. You hold your way
+    // up a diagonal tunnel with a portal in it. Let go in the portal and you keep going up, before it you drop.
+    for (int upside = 0; upside < 2; ++upside) for (int mini = 0; mini < 2; ++mini) for (float speed : {0.9f, 1.1f, 1.3f}) for (float rot : {0.f, 45.f, -45.f, 30.f, -60.f})
+        add("wave into a gravity portal: turned " + std::to_string(static_cast<int>(rot)) + ", speed " + std::format("{}", speed) + (mini ? ", mini" : "") + (upside ? ", upside down" : ""), [=](CaseResult& st) {
+            Level l = begin("tunnel", Mode::Wave, speed, mini, upside); l.free = true; l.ticks = 260; l.y = upside ? 900 : 200; l.floorY = 90;
+            float s = xStep(speed), way = upside ? -1.f : 1.f, steep = mini ? 2.f : 1.f, x0 = 20 * s, y0 = l.y - way * steep * x0, wide = mini ? 20.f : 28.f;
+            for (float x = x0 + 60; x < 235 * s; x += 10) for (float side : {-1.f, 1.f}) l.objs.push_back(block(x + side * wide, y0 + way * steep * (x - x0), 10, 10 * steep));
+            float px = 80 * s; Obj p{upside ? Type::NormalGravityPortal : Type::InverseGravityPortal, px, y0 + way * steep * (px - x0), 25, 75, upside ? 10 : 11}; p.rot = way * rot; l.objs.push_back(p);
+            Oracle o(l); Tester k(l, 16, st); int saved = 0, fine = 0;
+            for (int t = 40; t <= 100; ++t) {
+                std::vector<Click> clicks{{20, true}, {t, false}};
+                auto r = k.play(clicks, l.ticks); k.inputs(r, 0, l.ticks); k.decisions(r, o);
+                o.replay({{20, true}}, t); if (o.w.dead()) continue; State at; grab(o.w, at);
+                auto lives = [&](int d) { return o.alone(at, t, d, false, l.ticks - t) == l.ticks - t; };
+                bool now = lives(0), later = false; for (int d = 1; d <= 16; ++d) later |= lives(d);
+                fine += now; ++st.checks;
+                if (now && r.died >= 0) k.fail("made worse", "release " + std::to_string(t) + " lives without the mod, dies with it");
+                if (!now && later) { if (r.died < 0) ++saved; else k.fail("not saved", "release " + std::to_string(t) + " dies, a later tick in the window lives"); }
+            }
+            ++st.checks; if (!saved && !st.failed) { ++st.failed; st.why.push_back("nothing to save: this tests nothing (" + std::to_string(fine) + " fine as played)"); }
+        });
     for (auto [n, t, id] : {std::tuple{"ship", Type::ShipPortal, 13}, {"ball", Type::BallPortal, 47}, {"ufo", Type::UfoPortal, 111}, {"wave", Type::WavePortal, 660}, {"robot", Type::RobotPortal, 745}, {"spider", Type::SpiderPortal, 1331}, {"swing", Type::SwingPortal, 1933}})
         add(std::string("through a portal: cube jump into ") + n + ", danger on the far side", [=](CaseResult& st) {
             // A jump carries you into the portal; saws right behind it leave one height open.
