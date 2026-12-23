@@ -1058,6 +1058,20 @@ namespace look {
     // One decision's look-ahead. Holds the hidden player from construction
     // to destruction. The base path is "you don't change anything": the
     // button stays as the game has it now.
+    // Holding a ship level: is the button down on this tick? It aims to be at
+    // height `y` in kSteerTicks ticks.
+    inline constexpr double kSteerTicks = 12, kSteerFastest = 3; // the second: speed towards it, at most
+    inline constexpr int kSteerRest = 2; // ticks between two changes, at least
+    inline bool steer(double y, double at, double speed, bool upsideDown) {
+        double const want = std::clamp((y - at) / (0.225 * kSteerTicks), -kSteerFastest, kSteerFastest);
+        return (speed < want) != upsideDown;
+    }
+
+    // Shortest click counted on in wave (ticks), and whether that goes for
+    // every mode. From the settings.
+    inline int defaultGap = 8;
+    inline bool defaultLimitAll = false;
+
     struct Engine {
         bool ok = false;
         bool startHeld = false;
@@ -1142,32 +1156,28 @@ namespace look {
         Engine(Engine const&) = delete;
         Engine& operator=(Engine const&) = delete;
 
-        // Ways out that need a micro click don't count: a press and let-go
-        // within a moment, which you wouldn't do to realign (Nathan, v2.5.0
-        // and v2.6.0). A press lasts at least `minPress` ticks (98.7% of real
-        // ones do outside fast spam, where it's kMinPressFast), and any
-        // input comes at least kClickGap after the one before.
-#ifndef PIB_MIN_PRESS
-#define PIB_MIN_PRESS 12
-#endif
-        static constexpr int kClickGap = 4;
-        static constexpr int kMinPress = PIB_MIN_PRESS, kMinPressFast = 6;
-        static constexpr int kLongAgo = -100000;
-        int minPress = kMinPress;
+        // Wave: a way out that needs a micro click doesn't count (Nathan's
+        // interview, v2.7.0): every press and every let-go in it lasts at
+        // least `waveGap` ticks. In the other modes any click counts.
+        static constexpr int kAnyGap = 1;
+        static constexpr int kLongAgo = -100000; // `last` when it doesn't matter
+        int waveGap = defaultGap;
+        bool limitAll = defaultLimitAll; // in the other modes too
+        bool gapUsed = false; // did that limit come into play?
 
-        // From here on, very short presses count too.
+        // From here on, micro clicks count too.
         void allowQuickClicks() {
-            minPress = kClickGap;
+            waveGap = kAnyGap;
             memo.clear();
             runEnd.clear(); // it has what clicks past a portal can do
         }
 
-        // The first tick the button may change on. `last` is the last input,
-        // `pressed` the tick the button went down (kLongAgo: before all this).
+        // The first tick the button may change on after the input on `last`.
         // Call it where the search starts.
-        // A quick tap in robot is a low jump, which people do on purpose.
-        int soonest(bool held, int last, int pressed) const {
-            return std::max(last + kClickGap, held && cur.mode != fast::Robot ? pressed + minPress : kLongAgo);
+        int soonest(int last) {
+            if (cur.mode != fast::Dart && !limitAll) return last + kAnyGap;
+            gapUsed = true;
+            return last + waveGap;
         }
 
         uint64_t memoKey(uint64_t k, int lo, int u) {
@@ -1220,7 +1230,7 @@ namespace look {
             end = until;
             inAfter = true;
             recording = false;
-            int r = search(kPortalLevel, t, t - 1, kLongAgo, kMaxFollowUps);
+            int r = search(kPortalLevel, t, kLongAgo, kMaxFollowUps);
             recording = oldRec;
             inAfter = false;
             end = oldEnd;
@@ -1260,8 +1270,7 @@ namespace look {
             return death;
         }
 
-        // Full search from the current state (tick t0, last input on `last`,
-        // the button down since `pressed`).
+        // Full search from the current state (tick t0, last input on `last`).
         // Returns kSurvived or the latest death reached.
         // The tries before a crash are spaced out further back (kOffsets).
         // Above 0: also try every this many ticks all along the path.
@@ -1270,10 +1279,10 @@ namespace look {
         static constexpr int kLookAgainEvery = 2;
         struct Cand { int k; int act; int death; };
 
-        int search(int level, int t0, int last, int pressed, int depthLeft) {
+        int search(int level, int t0, int last, int depthLeft) {
             prof::PhaseGuard _ph(prof::PhSearch);
             bool held = cur.held;
-            int const lo = soonest(held, last, pressed);
+            int const lo = std::max(t0, soonest(last));
             int n = 0, s = kSurvived, tail = -1, mergeAt = INT_MAX;
             Lent<int> lentOrbs;
             Lent<uint64_t> lentKeys, lentPlain;
@@ -1358,7 +1367,7 @@ namespace look {
                     if (sim::overBudget()) { cut = true; break; }
                     if (!apply(level, t0, c.k, c.act)) continue;
                     if (recording) chain.push_back({c.k, c.act});
-                    int r = search(level + 1, c.k, c.k, c.k, depthLeft - 1);
+                    int r = search(level + 1, c.k, c.k, depthLeft - 1);
                     results.push_back({c.k, r});
                     if (r == kSurvived) {
                         for (auto mk : keys) memo.set(mk, {kSurvived, kSurvived, depthLeft, end});
@@ -1639,6 +1648,45 @@ namespace look {
             return death == kSurvived ? kSurvived : death - d;
         }
 
+        // Ship, flown level at height `y`: how many ticks that lasts from here
+        // (at most `len`; past the ship part it counts as fine).
+        int fly(double y, int since, int len) {
+            if (!has(0)) return 0;
+            load(levels[0][0]);
+            bool on = cur.held;
+            for (int u = 0; u < len; ++u, ++since) {
+                if (sim::overBudget()) return -1;
+                if (bool const want = steer(y, cur.y, cur.yv, cur.up); want != on && since >= kSteerRest) { on = want; since = 0; }
+                St st = step(on, u);
+                if (st == St::Timeout) return -1;
+                if (st == St::Died) return u;
+                if (st == St::Unknown || cur.mode != fast::Ship) return len;
+            }
+            return len;
+        }
+
+        // Does a steady spam that starts with this input on tick d get
+        // through: a click every `lo` to `hi` ticks (one of them will do),
+        // for `len` ticks? -1 = out of time. Wave only.
+        int beat(int d, bool target, int lo, int hi, int len) {
+            if (!has(d)) return 0;
+            for (int gap = lo; gap <= hi; ++gap) {
+                load(levels[0][d]);
+                bool on = target;
+                int u = d;
+                for (; u < d + len; ++u) {
+                    if (sim::overBudget()) return -1;
+                    if (u > d && (u - d) % gap == 0) on = !on;
+                    St st = step(on, u);
+                    if (st == St::Timeout) return -1;
+                    if (st == St::Died) break;
+                    if (st == St::Unknown || cur.mode != fast::Dart) return gap; // no wave spam from there on
+                }
+                if (u == d + len) return gap;
+            }
+            return 0;
+        }
+
         // v2.1.29 (Nathan, green orb): a press you keep holding fires the
         // first orb it reaches (cube, ball, robot, spider fire a held press
         // on overlap). Returns the tick that happens on, holding from tick
@@ -1674,12 +1722,12 @@ namespace look {
             if (t < 0) return cut ? Res::Unknown : Res::No;
             int followUps = (cur.mode == fast::Dart) ? kWaveFollowUps : kMaxFollowUps;
             sim::enteredWave = false;
-            int r = search(1, t, last == INT_MIN ? t : last, d, followUps);
+            int r = search(1, t, last == INT_MIN ? t : last, followUps);
             // Wave behind a portal needs as many clicks as wave always does:
             // don't call it a dead end for want of a few more.
             if (r != kSurvived && !cut && sim::enteredWave && followUps < kWaveFollowUps) {
                 startAt(d, target, tap);
-                r = search(1, t, last == INT_MIN ? t : last, d, kWaveFollowUps);
+                r = search(1, t, last == INT_MIN ? t : last, kWaveFollowUps);
             }
             if (r == kSurvived) return Res::Yes;
             if (cut) return Res::Unknown;
@@ -1706,7 +1754,7 @@ namespace look {
                 cut = false;
                 int t = startAt(d, target, tap);
                 if (t < 0) break;
-                found = search(1, t, last == INT_MIN ? t : last, d, clicks) == kSurvived;
+                found = search(1, t, last == INT_MIN ? t : last, clicks) == kSurvived;
                 if (found) break;
             }
             every = 0;

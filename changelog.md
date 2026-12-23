@@ -1,6 +1,22 @@
-# v2.6.0
-- Micro clicks now go by how long the click lasts. When the mod checks if you can still be saved, a click you'd have to hold for less than 50 ms (12 ticks) and let go again doesn't count, in every mode and behind portals. It was 17 ms. In a fast wave spam it's 25 ms, and robot is left out, because a quick tap there is a low jump.
-- If only such a quick click could still save you, the mod still goes for that chance.
+# v2.7.0
+New section **Experimental Settings**. Debug Graph and Verbose Log are there now too.
+
+**The mod plays for you (both off by default)**
+- **Wave Spam:** once you spam in wave, the mod takes over the button for as long as you keep clicking. In a straight part it keeps your own rhythm, perfectly even. Where the way goes up and down, it follows the rhythm the level needs. It clicks earlier or later than you if it has to.
+- **Ship Straight Fly:** once you tap to keep the ship level, the mod holds that height, or the closest one that gets past what's ahead.
+- Stop clicking, or hold the button, and you're back in control.
+
+**Wave**
+- **Shortest Wave Click** (8 ticks, 33 ms): a way out only counts if every click and let-go in it lasts at least this long. In the other modes any click counts, unless you turn on **Shortest Click in Every Mode**.
+- The Buffer Window is the only limit on how long an input can wait. The separate limits of 8, 12 and 24 ticks are gone.
+- **Holding On Wins:** if you'd crash by holding on and a delay gets you clearly further, the mod delays, even if you could still save yourself with a click in time.
+- **Far Gap Distance** (60 ticks): how far ahead a crash may be to delay an input by more than 4 ticks.
+- **Help the First Spam Click:** where only a spam gets through, an early first click waits for the first tick a steady spam can start on.
+- **Shift Fast Spam:** in a fast, tight spam most clicks may move by a few ticks if that gives more room. Turn it off to keep your rhythm.
+
+**Other**
+- **Unsure Delay** (2 ticks): when the look-ahead runs out of time, the mod can still delay an input this much if that looks clearly better.
+- **Log New Cases:** the Geode log gets a short line when something comes up that the rules don't settle, and how it ended.
 - Fixed: the faster look-ahead could switch itself off in wave after a harmless difference.
 - Deaths are now also logged with Verbose Log on.
 

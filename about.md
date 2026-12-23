@@ -24,7 +24,7 @@ Presses work like cube. A release waits only if letting go now would kill you, a
 ## Dash orbs
 Letting go of a dash waits if it would drop you into a crash right now. A press onto a dash orb works like cube.
 
-The mod never presses or lets go for you. It only moves an input you made, and only later.
+The mod never presses or lets go for you, unless you turn on Wave Spam or Ship Straight Fly (both off by default). Otherwise it only moves an input you made, and only later.
 
 ## Settings
 - **Enabled**, and **Toggle Hotkey** (F8) to switch it on or off during a level.
