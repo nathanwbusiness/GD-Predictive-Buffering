@@ -12,6 +12,7 @@
 //                      be fixed with clicks of 8 ticks or more count (question 3).
 //   hands on           the same with a player who watches the screen and reacts to what the mod does. Who
 //                      gets through without it, gets through with it.
+//   lag                the look-ahead time while a setting is on, tick by tick, stays far below a frame.
 //   helps              where such a player often crashes in a level corridor, more get through with it.
 //
 // This isn't asking for the impossible: a mod that only touches the button when waiting one more tick
@@ -56,7 +57,7 @@ struct Hands {
     }
 };
 
-struct Flight { bool lived = false; std::vector<Click> clicks; std::vector<GJBaseGameLayer::Delivered> sent; int died = -1; std::vector<float> y; };
+struct Flight { bool lived = false; std::vector<Click> clicks; std::vector<GJBaseGameLayer::Delivered> sent; int died = -1; std::vector<float> y; std::vector<double> us; }; // us: look-ahead time per tick
 // The player at the button, in the game with the mod or without.
 inline Flight fly(Level const& l, Pilot const& p, unsigned seed, int ticks, bool modded, std::map<std::string, long long> const& with = {}) {
     testgame::settings = defaults(16); for (auto& [k, v] : with) testgame::settings[k] = v;
@@ -70,7 +71,10 @@ inline Flight fly(Level const& l, Pilot const& p, unsigned seed, int ticks, bool
     Hands h(p, seed); Flight f;
     for (int t = 0; t < ticks; ++t) {
         now = t; auto c = h.tick(t, w.g->m_player1); for (auto& q : c) f.clicks.push_back(q);
-        w.tick(c); if (testgame::log) std::printf("  tick %d: y %.1f, speed %.2f, you %s, the game %s\n", t, w.g->m_player1->m_pos.y, w.g->m_player1->m_yVelocity, h.btn ? "hold" : "-", w.g->m_player1->m_holdingButtons[1] ? "holds" : "-"); f.y.push_back(w.g->m_player1->m_pos.y);
+        auto before = testgame::fakeNs; w.tick(c);
+        // A click has its own look-ahead with its own limit, whether the setting is on or not.
+        f.us.push_back(!c.empty() ? 0 : static_cast<double>(testgame::fakeNs - before) / 1000);
+        if (testgame::log) std::printf("  tick %d: y %.1f, speed %.2f, you %s, the game %s\n", t, w.g->m_player1->m_pos.y, w.g->m_player1->m_yVelocity, h.btn ? "hold" : "-", w.g->m_player1->m_holdingButtons[1] ? "holds" : "-"); f.y.push_back(w.g->m_player1->m_pos.y);
         if (w.dead()) { f.died = t; break; }
     }
     f.lived = f.died < 0;
@@ -165,6 +169,19 @@ inline void judgeHands(Tester& k, Level const& l, Pilot const& p, unsigned seed,
     ++n.runs; n.without += off.lived; n.with += on.lived; ++k.st.checks;
     if (off.lived && !on.lived) { ++n.lost; k.where = "player " + std::to_string(seed); k.fail("throws you off", "gets through without it, crashes on tick " + std::to_string(on.died) + " with it"); }
 }
+// Nathan, Dec 23: "it was extremely laggy when it activated." The game runs 240 ticks a second. At 60 fps
+// a frame is 4 ticks and 16.7 ms, at 240 fps one tick and 4.2 ms, and the game needs most of that itself.
+//   one tick: 1 ms at most.   four in a row: 2 ms.   a second of play: 50 ms, 5% of the time.
+struct Cost { double tick = 0, frame = 0, second = 0; };
+inline std::map<std::string, Cost> g_costs;
+inline void judgeCost(Tester& k, Flight const& f, unsigned seed, char const* setting) {
+    auto worst = [&](int n) { double most = 0, sum = 0; for (int i = 0; i < static_cast<int>(f.us.size()); ++i) { sum += f.us[i]; if (i >= n) sum -= f.us[i - n]; most = std::max(most, sum); } return most / 1000; };
+    double tick = worst(1), frame = worst(4), second = worst(240);
+    auto& c = g_costs[setting]; c.tick = std::max(c.tick, tick); c.frame = std::max(c.frame, frame); c.second = std::max(c.second, second);
+    ++k.st.checks; k.where = "player " + std::to_string(seed);
+    if (tick > 1 || frame > 2 || second > 50)
+        k.fail("lag", std::format("{} takes up to {:.1f} ms in one tick (1 is the limit), {:.1f} ms in four (2), {:.0f} ms in a second of play (50)", setting, tick, frame, second));
+}
 inline std::map<std::string, Shares> g_shares; // printed at the end
 
 inline void addTakeovers() {
@@ -185,6 +202,9 @@ inline void addTakeovers() {
             add(std::string(on ? "ship straight fly, leaves you alone: " : "ship, your own flying: ") + kind.name + ", " + size(speed, mini, flip), [=](CaseResult& st) {
                 leaveAlone(st, level, salt, on ? "ship-straight-fly" : nullptr, on ? "Straight Fly" : "The mod in ship");
             });
+        add(std::string("lag, ship straight fly: ") + kind.name + ", " + size(speed, mini, flip), [=](CaseResult& st) {
+            for (unsigned i = 0; i < 6; ++i) { Pilot p; Level l = level(p, i + 200); Tester k(l, 16, st); judgeCost(k, fly(l, p, salt + i, kFlight, true, {{"ship-straight-fly", 1}}), salt + i, "Straight Fly"); }
+        });
         add(std::string("ship straight fly, hands on: ") + kind.name + ", " + size(speed, mini, flip), [=](CaseResult& st) {
             Shares n;
             for (unsigned i = 0; i < 10; ++i) { Pilot p; Level l = level(p, i + 100); Tester k(l, 16, st); judgeHands(k, l, p, salt + i, "ship-straight-fly", n); }
@@ -223,6 +243,9 @@ inline void addTakeovers() {
             add((on ? "wave spam, leaves you alone: " : "wave, your own spam: ") + what, [=](CaseResult& st) {
                 leaveAlone(st, [&](Pilot& p, unsigned i) { return level(p, 4.f + i % 6, 0.8); }, 1000u * static_cast<unsigned>(g_fresh), on ? "wave-spam" : nullptr, on ? "Wave Spam" : "The mod in wave spam");
             });
+        add("lag, wave spam: " + what, [=](CaseResult& st) {
+            for (float room : {1.5f, 3.f, 6.f, 20.f}) for (unsigned i = 0; i < 3; ++i) { Pilot p; Level l = level(p, room, 1.2); Tester k(l, 16, st); judgeCost(k, fly(l, p, i + 1000u * static_cast<unsigned>(g_fresh), kFlight, true, {{"wave-spam", 1}}), i, "Wave Spam"); }
+        });
         add("wave spam, hands on: " + what, [=](CaseResult& st) {
             Shares n;
             for (unsigned i = 0; i < 20; ++i) { Pilot p; Level l = level(p, 4.f + i % 6, 0.8); Tester k(l, 16, st); judgeHands(k, l, p, 500 + i + 1000u * static_cast<unsigned>(g_fresh), "wave-spam", n, true); }
