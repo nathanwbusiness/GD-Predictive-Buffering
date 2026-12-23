@@ -1918,6 +1918,41 @@ namespace look {
             return 1;
         }
 
+        // Waiting until tick d and holding on from there takes you through a gravity or a mode portal.
+        bool intoPortal(int d, bool target) {
+            if (!has(d)) return false;
+            load(levels[0][0]);
+            bool const up = cur.up; // it can also come while you wait
+            load(levels[0][d]);
+            if (cur.mode != fast::Dart || cur.up != up) return true;
+            for (int u = d; u < d + horizon; ++u) {
+                if (sim::overBudget()) return false;
+                St const st = step(target, u);
+                if (st == St::Unknown || (st == St::Alive && (cur.mode != fast::Dart || cur.up != up))) return true;
+                if (st != St::Alive) return false;
+            }
+            return false;
+        }
+
+        // This input on tick d, and then the button changes at these places.
+        // Do you get to a bit past the last one, or `len` ticks on?
+        int way(int d, bool target, float const* ats, size_t n, int len) {
+            if (!has(d)) return 0;
+            load(levels[0][d]);
+            bool on = target;
+            size_t k = 0;
+            for (int u = d, spare = 12; u < d + len && spare > 0; ++u) {
+                if (sim::overBudget()) return -1;
+                if (k < n && cur.x >= ats[k]) { on = !on; ++k; }
+                if (k == n) --spare;
+                St st = step(on, u);
+                if (st == St::Timeout) return -1;
+                if (st == St::Died) return 0;
+                if (st == St::Unknown || cur.mode != fast::Dart) return 1;
+            }
+            return 1;
+        }
+
         // v2.1.29 (Nathan, green orb): a press you keep holding fires the
         // first orb it reaches (cube, ball, robot, spider fire a held press
         // on overlap). Returns the tick that happens on, holding from tick

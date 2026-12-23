@@ -117,6 +117,12 @@
 			"description": "Wave: where only a spam gets through, delay an early first click to the first tick a steady spam can start on.",
 			"default": true
 		},
+		"remember-clicks": {
+			"type": "bool",
+			"name": "Remember Your Clicks",
+			"description": "Wave: the mod remembers where you clicked in earlier tries of this level, up to the point you got past. That tells it whether a click is early or just right. It never copies a click, and it forgets them when you play another level.",
+			"default": true
+		},
 		"find-cases": {
 			"type": "bool",
 			"name": "Log New Cases",

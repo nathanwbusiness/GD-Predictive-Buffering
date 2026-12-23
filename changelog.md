@@ -1,3 +1,9 @@
+# v2.7.7
+- **Wave clicks wait less.** Long waits spoiled good clicks more often than they saved early ones. A wave input now waits at most 8 ticks, and longer only when your next click would have little room, when it takes you into a portal, or when your earlier tries say so.
+- **Remember Your Clicks.** The mod remembers where you clicked in earlier tries of a level, up to the point you got past. That tells it whether a click is early or just right. It never copies a click. If you crash after going by an old click, it forgets that one. You can turn it off.
+- **Spamming over spikes** (Ashley Wave Trials 2 at 0.8%): your rhythm is left alone much more often.
+- **Don't Touch**: the settings that are settled moved into their own section, closed when you open the settings.
+
 # v2.7.6
 - **Ship Straight Fly steps in on your last safe tick.** It now works out for how long it could still keep the ship level, and only takes over when that runs out. Before, it often noticed too late, mostly at the first spikes of a corridor.
 - It no longer stops in the middle of a corridor because your last clicks went up or down.

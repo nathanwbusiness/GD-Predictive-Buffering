@@ -220,14 +220,15 @@ namespace {
         void addHeld(bool h) { held = held << 1 | (h ? 1u : 0u); }
         bool oftenEarly() const { return std::popcount(held & 63u) >= 2; } // 2 of the last 6
         // The last input is the first one in a while.
+        bool rested() const { return t.size() < 2 || t.back() - t[t.size() - 2] > kRested; } // the same after a real pause
         bool fresh() const { return t.size() < 2 || t.back() - t[t.size() - 2] > kFresh; }
-        static constexpr int kFresh = 30;
-        void add(int tick, float x = -1.f, bool down = false) {
+        static constexpr int kFresh = 30, kRested = 60;
+        void add(int tick, float x = -1.f, bool down = false, int state = 0) {
             if (!t.empty() && tick < t.back()) t.clear();
             if (x >= 0) {
                 int const g = t.empty() ? INT_MAX : tick - t.back();
                 if (!now.empty() && g <= kSlowest) now.back().gap = g;
-                now.push_back({x, down, 0});
+                now.push_back({x, down, 0, state});
             }
             t.push_back(tick);
             if (t.size() > 5) t.erase(t.begin());
@@ -253,44 +254,71 @@ namespace {
             sum += t[n - 2] - t[n - 3];
             return std::max(1, sum / (cnt + 1));
         }
-        // The same for a spam, also a slow one, from its third click on: how
-        // long this input will last if you go on. 0 = that's no spam.
-        int beat() const {
-            auto const [mine, other] = lengths();
-            if (!steady(mine, other)) return 0;
-            return (mine + usualOr(other)) / 2;
+        // Where you clicked in this try and in the ones before it. The first
+        // click of a spam looks just like an early click for one opening, and
+        // a good click just like an early one. But where you clicked in a try
+        // that got past this spot tells them apart. (Three agents debated
+        // this on Dec 23: 3 to 0 for keeping it.)
+        struct Place {
+            float x; bool down;
+            int gap;             // how soon the next click came, 0 = not soon
+            int state;           // your speed, size and gravity: the same spot flown another way is another spot
+            float land = -1.f;   // where the game got it
+            bool good = false;   // you got well past it
+        };
+        std::vector<Place> now, before; // before: by place, the latest try that got past it
+        struct Held { float land, until; };
+        std::vector<Held> trusted; // clicks of this try that waited because of an earlier one, and how far that should have got you
+        float at = 0.f;         // where you are
+        void sent(bool down, float x) {
+            for (auto p = now.rbegin(); p != now.rend(); ++p)
+                if (p->down == down) { if (p->land < 0) p->land = x; return; }
         }
-        // Two gaps in a row that make a spam: quick, and about the same.
-        static bool steady(int a, int b) { return a > 0 && b > 0 && std::max(a, b) <= kSlowest && std::max(a, b) * 3 <= std::min(a, b) * 4 + 3; }
-        int usualOr(int other) const { int const u = usual(); return u > 0 ? u : other; }
-        // Where you clicked in this try and in the ones before it, and how soon
-        // the next click came (0 = not soon). The first click of a spam looks
-        // just like an early click for one opening. But if you went on to spam
-        // here last time, you're about to do it again.
-        struct Place { float x; bool down; int gap; };
-        std::vector<Place> now, before;
         void newTry() {
             t.clear();
+            // Going by an old click and crashing anyway: that one doesn't help
+            // you any more, so the normal rules decide there from now on.
+            for (auto const& h : trusted)
+                if (at < h.until)
+                    for (auto& p : before)
+                        if (std::abs(p.land - h.land) < kForget) p.good = false;
+            trusted.clear();
             if (!now.empty() && now.back().gap == 0) now.pop_back(); // you crashed before the next one, maybe
             if (now.empty()) return;
-            float const reached = now.back().x + kSamePlace;
-            for (auto const& p : before) if (p.x > reached) now.push_back(p);
-            before = std::exchange(now, {});
+            float const sure = at - kWellPast;
+            for (auto& p : now) p.good = p.land >= 0 && p.land < sure;
+            // A longer try still knows the way on from where this one ended.
+            bool ahead = false;
+            for (auto const& p : before) ahead |= p.good && p.x > sure;
+            std::vector<Place> all;
+            for (auto const& p : now) if (p.good || !ahead) all.push_back(p);
+            float const from = !ahead ? now.back().x + kSamePlace : std::max(sure, all.empty() ? 0.f : all.back().x);
+            for (auto const& p : before) if (p.x > from) all.push_back(p);
+            now.clear();
+            before = std::move(all);
             if (before.size() > kMostPlaces) before.erase(before.begin(), before.end() - kMostPlaces);
         }
-        int earlier() const {
-            if (now.empty()) return 0;
-            float best = kSamePlace;
-            int gap = 0;
-            for (size_t i = 0; i + 1 < before.size(); ++i) {
-                float const off = std::abs(before[i].x - now.back().x);
-                if (before[i].down != now.back().down || off > best) continue;
-                best = off;
-                gap = steady(before[i].gap, before[i + 1].gap) ? before[i].gap : 0; // one quick click is no spam
+        // The same input in the last try that got well past here, and the (up
+        // to 3) ones after it. n = 0: not known.
+        struct Way { float land = 0.f; std::array<float, 3> next{}; size_t n = 0; };
+        Way way(bool down, float x, int state, float reach) const {
+            size_t found = before.size();
+            for (size_t i = 0; i < before.size(); ++i) {
+                auto const& p = before[i];
+                if (!p.good || p.down != down || p.state != state || std::abs(p.land - x) >= reach) continue;
+                reach = std::abs(p.land - x);
+                found = i;
             }
-            return gap;
+            Way w;
+            if (found == before.size()) return w;
+            w.land = before[found].land;
+            for (size_t i = found + 1; i < before.size() && w.n < w.next.size() && before[i].land > 0 && (w.n == 0 || before[i].land > w.next[w.n - 1]); ++i)
+                w.next[w.n++] = before[i].land;
+            return w;
         }
         static constexpr float kSamePlace = 30.f;
+        static constexpr float kWellPast = 60.f; // a good click isn't followed by a crash this close
+        static constexpr float kForget = 12.f;
         static constexpr size_t kMostPlaces = 4000;
         static constexpr int kSlowest = 30;
     };
@@ -384,13 +412,14 @@ namespace {
 
     // At the start of a level, and again when you changed something.
     void logSettings(bool always) {
-        std::string const now = fmt::format("PIB settings: buffer window {}, wave spam {}, straight fly {}, shortest wave click {}{}, holding on wins {}, far gap {}, first spam click {}, shift fast spam {}, unsure delay {}",
+        std::string const now = fmt::format("PIB settings: buffer window {}, wave spam {}, straight fly {}, shortest wave click {}{}, holding on wins {}, far gap {}, first spam click {}, remembers clicks {}, shift fast spam {}, unsure delay {}",
             windowTicks(), setting<bool>("wave-spam") ? "on" : "off", setting<bool>("ship-straight-fly") ? "on" : "off", waveClickLimit(), setting<bool>("limit-all-modes") ? " (every mode)" : "", setting<bool>("hold-through") ? "on" : "off",
-                farGap(), setting<bool>("spam-first-click") ? "on" : "off", setting<bool>("shift-fast-spam") ? "on" : "off", unsureDelay());
+                farGap(), setting<bool>("spam-first-click") ? "on" : "off", setting<bool>("remember-clicks") ? "on" : "off", setting<bool>("shift-fast-spam") ? "on" : "off", unsureDelay());
         if (std::exchange(g_settingsLine, now) != now || always) plog::info("{}", now);
     }
 
     void clearState() {
+        if (!setting<bool>("remember-clicks")) g_clicks.now.clear(), g_clicks.before.clear();
         g_clicks.newTry();
         g_spam.stop();
         endMoment("the attempt ended");
@@ -698,9 +727,14 @@ constexpr int kNextSoonest = 13;   // fast spam, Shift Fast Spam on: a next clic
     constexpr long long kNudgeUs = 1500; // extra time to look at the next ticks when unsure
     constexpr int kTinyWait = 5, kTinyNear = 60; // a wait this short is worth it for a little more room, if you crash this soon
     constexpr int kTinyJump = 4;       // the room must grow this much in one tick: along a flat wall it only creeps
-    constexpr int kBeatOff = 4;        // your next click must save you anywhere this close to your beat
-    constexpr int kBeatWait = 40;      // and waiting for that takes at most this many % of the beat
-    constexpr int kSteadyGaps = 2, kSteadyLook = 72, kRhythmOff = 2; // this many rhythms must work for this long to count as a corridor to spam through
+    constexpr int kMostWait = 8;       // a wave input waits no longer than this, unless your clicks from last time or the hold-through rule say so
+    constexpr int kUnsureWait = 3;     // ... and this, where your clicks from last time say nothing clear
+    constexpr int kNextLikely = 10;    // you hardly click again sooner than this after a click that isn't part of a fast spam
+    // Going by where you clicked last time:
+    constexpr int kWayNear = 20;       // it was the same click if it's this close (ticks)
+    constexpr int kWayLook = 90;       // and it must get you this far
+    constexpr int kWayWait = 16, kWayPast = 3; // longest wait, also counted from where that click went last time
+    constexpr int kWaySure = 5, kWayFair = 3, kWayGain = 2; // of 5 timings of your next click: enough to send or wait for / to send / that a wait must win
     constexpr int kNextNeed = 20;      // a next click works if you live this long after it
     constexpr int kNextEnough = 10;    // this many ticks that work are plenty for a person
     constexpr int kNextGain = 3;       // a move must win at least this many
@@ -923,6 +957,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         b.pending = false;
         b.recheck = false;
         b.holdOkUntil = 0;
+        if (idx == 0 && m_player1) g_clicks.sent(target, m_player1->getPositionX());
         setGame(target, idx);
         b.changedThisTick = true;
     }
@@ -1363,12 +1398,13 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     }
 
     void decideInner(int idx, PlayerObject* p, bool target) {
+        int const state = static_cast<int>(std::lround(p->m_playerSpeed * 100)) * 4 + (p->m_vehicleSize < 1.f ? 2 : 0) + (p->m_isUpsideDown ? 1 : 0);
         if (target) {
-            g_clicks.add(g_tick, p->getPositionX(), true);
+            g_clicks.add(g_tick, p->getPositionX(), true, state);
             if (p->m_isDart && !onDashOrb(p)) return decideWave(idx, p, true);
             return decideCube(idx, p);
         }
-        g_clicks.add(g_tick, p->getPositionX(), false);
+        g_clicks.add(g_tick, p->getPositionX(), false, state);
         if (p->m_isDashing) return decideDashRelease(idx, p);
         if (p->m_isDart) return decideWave(idx, p, false);
         if (!releaseMatters(p)) return send(idx, false); // never holds longer than you here
@@ -1644,6 +1680,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         std::string why;
         std::vector<int> rooms, counts; // per tick, -2 = not worked out, -1 = out of time
         WaveCase kind = WaveSent;
+        float land = -1.f, until = 0.f; // waits because of where you clicked last time: that place, and how far it must get you
     };
     // The rules below go by how long you last and how many ticks your next
     // click has. Neither sees a dead end further on: a later tick can last
@@ -1686,6 +1723,17 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     }
     WavePick pickWaveAs(look::Engine& e, bool target, int usual, int window) {
         WavePick w = pickWaveTick(e, target, usual, window);
+        // It waits anyway, and a few ticks more would get all the way through.
+        if (w.at > 0 && w.land < 0 && w.at < std::ssize(w.rooms) && w.rooms[w.at] != kSurvived && !sim::overBudget())
+            for (int d = w.at + 1, last = std::min({w.at + kEdgeOnward, window, e.baseEnd}); d <= last; ++d) {
+                if (d == std::ssize(w.rooms)) w.rooms.push_back(-2);
+                if (d > std::ssize(w.rooms)) break;
+                if (w.rooms[d] < 0) w.rooms[d] = e.room(d, target);
+                if (w.rooms[d] != kSurvived) continue;
+                w.at = d;
+                w.why += ", and a bit later it gets all the way through";
+                break;
+            }
         lookFarther(e, w, target, usual, window);
         if (w.at <= 0) return w;
         int const look = std::exchange(e.horizon, kWaveCheck);
@@ -1747,15 +1795,6 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         }
         return 0;
     }
-    bool ownRhythm(look::Engine& e, bool target) {
-        auto const [mine, other] = g_clicks.lengths();
-        if (mine <= 0) return false;
-        for (int off = 0; off <= kRhythmOff; ++off)
-            for (int i = -off; i <= off; ++i)
-                for (int j = -off; j <= off; ++j)
-                    if (std::max(std::abs(i), std::abs(j)) == off && mine + i > 1 && other + j > 1 && e.rhythm(0, target, mine + i, other + j, kBeatLook) > 0) return true;
-        return false;
-    }
     WavePick pickWaveTick(look::Engine& e, bool target, int usual, int window) {
         WavePick w;
         char const* what = target ? "press" : "release";
@@ -1766,15 +1805,13 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             return v[d];
         };
         auto room = [&](int d) { return known(w.rooms, d, [&] { return e.room(d, target); }); };
-        // Your next click comes at least a shortest click after this one lands
-        // (Engine::waveGap). In a fast spam it can come sooner than that, and
-        // counting on it leaves your rhythm alone. With Shift Fast Spam on it
+        // Your next click hardly comes sooner than kNextLikely. In a fast spam
+        // it can, and counting on it leaves your rhythm alone. With Shift Fast Spam on it
         // must come later instead, which moves most of the clicks a little
         // and gets through far more often (tests/play.cpp).
         bool const fast = usual > 0 && usual <= kFastRhythm;
-        int const soonest = !fast ? 0 : setting<bool>("shift-fast-spam") && !setting<bool>("wave-spam") ? kNextSoonest : kNextSoonestFast;
-        int const least = fast ? 0 : e.waveGap;
-        auto count = [&](int d) { return known(w.counts, d, [&] { return e.nextClick(d, target, std::max(soonest, d + least), need, kNextEnough); }); };
+        int const soonest = !fast ? kNextLikely : setting<bool>("shift-fast-spam") && !setting<bool>("wave-spam") ? kNextSoonest : kNextSoonestFast;
+        auto count = [&](int d) { return known(w.counts, d, [&] { return e.nextClick(d, target, std::max(soonest, d), need, kNextEnough); }); };
         auto done = [&](int at, WaveCase t, std::string why) { w.at = at; w.kind = t; w.why = std::move(why); return w; };
 
         int const room0 = room(0);
@@ -1785,32 +1822,11 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             return d > 0 ? done(d, WaveUnsure, "the look-ahead ran out of time, but this tick looks clearly better")
                          : done(0, WaveUnsure, "the look-ahead ran out of time");
         }
-        // A fast spam that gets through at your own rhythm, or a tick or two
-        // off it, stays exactly as you click it.
-        if (fast && !setting<bool>("shift-fast-spam") && ownRhythm(e, target)) return done(0, WaveSent, "your rhythm gets through");
-        // In a spam you always fly at something: your next click is what saves
-        // you. So "this crashes" means nothing there, and a click stays as you
-        // made it if the next one, about when you'd make it, does save you
-        // (Nathan, the spikes at 0.8% in Ashley Wave Trials 2: clicks 20 ticks
-        // apart got held for 8 to 19 ticks, and the spam fell apart).
-        // The first two clicks have no rhythm yet: there it goes by the last
-        // time you spammed here.
-        if (int const beat = g_clicks.beat() > 0 ? g_clicks.beat() : g_clicks.earlier(); beat > 0 && !(fast && setting<bool>("shift-fast-spam"))) {
-            // Would your next click save you, if this one is sent d ticks later
-            // and you go on as you were?
-            auto works = [&](int d) {
-                for (int off = -kBeatOff; off <= kBeatOff; ++off) {
-                    int const gap = beat + off - d;
-                    if (gap <= 1 || e.rhythm(d, target, gap, need, gap + need) <= 0) return false;
-                }
-                return true;
-            };
-            int const most = std::min({window, e.baseEnd, beat * kBeatWait / 100});
-            for (int d = 0; d <= most && !sim::overBudget(); ++d)
-                if (works(d)) return done(d, d ? WaveEdge : WaveSent, fmt::format("your next click, about {} ticks from now, saves you", beat));
-        }
-
-        int const W = std::min(window, e.baseEnd); // the Buffer Window is the only limit
+        int const full = window;
+        // The Buffer Window is the limit, but a long wait spoils good clicks
+        // more often than it saves early ones (Nathan's levels, Dec 23).
+        window = std::min(window, kMostWait);
+        int W = std::min(window, e.baseEnd);
         // The first tick that gets past something only just gets past it. One
         // more leaves space on both sides, if the two after it are as good.
         // Two more, or one after a long wait, cost more than they gave: your
@@ -1821,15 +1837,6 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 if (room(t) < room(d) || count(t) < count(d)) return d;
             return d + 1;
         };
-        // Holding on that works wins (Nathan's interview): the first tick in
-        // the Buffer Window that gets all the way through on its own.
-        int const reach = farGap();
-        // Not when you have a rhythm and this input lasts past your next one
-        // anyway: then you aren't holding on (weaving got worse).
-        if (room0 <= reach && (usual == 0 || room0 < usual + kRhythmSpare) && setting<bool>("hold-through"))
-            for (int d = 1; d <= W && room(d) >= 0; ++d)
-                if (room(d) == kSurvived) return done(centered(d), WaveOneGo, fmt::format("one {} from then on gets through, now you'd crash in {} ticks", what, room0));
-
         // The first tick up to `most` where the crash jumps further away.
         auto edge = [&](int most, int gain, int least) {
             for (int d = 1; d <= most; ++d) {
@@ -1861,6 +1868,70 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             }
             return best;
         };
+        // Where you clicked in the last try that got past here: do your next
+        // clicks from back then, a few ticks sooner or later, still work if
+        // this one goes now? Then it goes now, and if not, on the first tick
+        // from which they do.
+        float const x0 = e.basePos.empty() ? 0.f : e.basePos[0].x, dx = e.basePos.size() > 1 ? e.basePos[1].x - x0 : 0.f;
+        auto const last = dx > 0 && !g_clicks.now.empty() ? g_clicks.way(target, x0, g_clicks.now.back().state, kWayNear * dx) : Clicks::Way{};
+        if (last.n) {
+            // How many of 5 timings of your next click get you on, -1 = out of time.
+            auto score = [&](int d) {
+                int works = 0;
+                for (int off : {-4, -2, 0, 2, 4}) {
+                    bool ok = false;
+                    for (int then : {0, -4, 4}) { // the ones after it
+                        if (ok || (then && last.n < 2)) break;
+                        std::array<float, 3> ats{};
+                        for (size_t k = 0; k < last.n; ++k) ats[k] = last.next[k] + (k ? then : off) * dx;
+                        int const r = e.way(d, target, ats.data(), last.n, kWayLook);
+                        if (r < 0) return -1;
+                        ok = r > 0;
+                    }
+                    works += ok;
+                }
+                return works;
+            };
+            int const s0 = score(0);
+            if (s0 >= kWaySure) return done(0, WaveSent, "going by where you clicked last time, this gets through");
+            int best = 0, most = s0;
+            int const until = std::min({full, e.baseEnd, kWayWait, static_cast<int>((last.land - x0) / dx) + kWayPast});
+            for (int d = 1; d <= until && s0 >= 0 && !sim::overBudget(); ++d) {
+                int const s = score(d);
+                if (s > most) { most = s; best = d; }
+                if (s >= kWaySure) break;
+            }
+            if (best > 0 && most >= s0 + kWayGain) {
+                w.land = last.land;
+                w.until = x0 + kWayLook * dx;
+                return done(best, WaveEdge, fmt::format("going by where you clicked last time, from {} ticks later it gets through", best));
+            }
+            if (s0 >= kWayFair) return done(0, WaveSent, "going by where you clicked last time, this may get through");
+            W = std::min(W, kUnsureWait);
+        }
+        // Holding on that works wins (Nathan's interview): the first tick in
+        // the Buffer Window that gets all the way through on its own. Not when
+        // you have a rhythm and this input lasts past your next one anyway:
+        // then you aren't holding on (weaving got worse). And only after a
+        // pause, and not past kMostWait where you'd still have plenty of time
+        // for your next click: in real levels that cost more than it gave. A
+        // portal into a dead end is worth the wait.
+        int const reach = farGap();
+        bool const through = setting<bool>("hold-through") && g_clicks.rested();
+        if (setting<bool>("hold-through") && !last.n && room0 <= reach && (usual == 0 || room0 < usual + kRhythmSpare)) {
+            bool const whole = through && (c0 < kNextEnough || sim::leaving == sim::Leaving::Never);
+            for (int d = 1; d <= std::min(full, e.baseEnd) && room(d) >= 0; ++d) {
+                if (room(d) != kSurvived) continue;
+                // A tick further on that takes you into a portal is worth the
+                // wait: missing one is no small matter.
+                if (!(d <= W ? through : whole) && !e.intoPortal(d, target)) continue;
+                return done(centered(d), WaveOneGo, fmt::format("one {} from then on gets through, now you'd crash in {} ticks", what, room0));
+            }
+        } else if (through && last.n && room0 <= reach && (usual == 0 || room0 < usual + kRhythmSpare)) {
+            for (int d = 1; d <= W && room(d) >= 0; ++d)
+                if (room(d) == kSurvived) return done(centered(d), WaveOneGo, fmt::format("one {} from then on gets through, now you'd crash in {} ticks", what, room0));
+        }
+
         auto const edgeText = fmt::format("it runs into an edge in {} ticks, from then on it gets past it", room0);
 
         // The first click of a spam: no rhythm to go by yet, but the corridor
@@ -1888,15 +1959,6 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 if (c >= kNextEnough) break;
             }
             int const cb = w.counts[best];
-            // In a corridor to spam through, a spam that starts with this
-            // click gets through too. Waiting would only cut that click
-            // short, and then the next one comes too late (testing thread).
-            int steady = 0;
-            if (best > 0 && usual == 0 && room0 <= kFastRhythm)
-                for (int g = e.waveGap; g <= kFastRhythm; ++g)
-                    for (int uneven : {0, 2, -2, 4, -4}) // it can climb or drop
-                        if (steady < kSteadyGaps && g - std::abs(uneven) / 2 >= e.waveGap) steady += e.rhythm(0, target, g + uneven / 2, g - uneven / 2, kSteadyLook) > 0;
-            if (steady >= kSteadyGaps) return done(0, WaveSent, "a steady spam gets through from here");
             if (best > 0 && cb >= c0 + kNextGain)
                 return done(best, WaveFew, fmt::format("from now only {} ticks work for your next click, from then on {}{} (crash in {} without one)",
                     c0, cb, cb >= kNextEnough ? "+" : "", room0));
@@ -1926,9 +1988,6 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         if (room0 <= reach && (usual == 0 || room0 < usual + spare)) {
             // The sooner the crash, the more a move is worth.
             bool const soon = room0 < std::max(usual, kSoonCrash);
-            // Holding on that works beats counting on you to let go in time
-            // (Nathan's interview), so then it may wait the whole window.
-            bool const through = setting<bool>("hold-through");
             int const most = soon || through ? W : std::min(W, early ? kEdgeHoldEarly : kEdgeHoldFar);
             int const d = edge(most, soon ? kEdgeGain : through ? kEdgeGainThrough : kEdgeGainFar, soon ? kEdgeRoomSoon : kEdgeRoom);
             // A bit further is fine too if that tick gets all the way through,
@@ -1985,6 +2044,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         WavePick w = pickWave(e, target, usual, window);
         ++g_tally.wave[w.kind];
         g_clicks.addHeld(w.at > 0);
+        if (w.at > 0 && w.land >= 0) g_clicks.trusted.push_back({w.land, w.until});
         waveMoment(e, p, target, usual, w);
         if (verboseLog()) {
             std::string rs, cs;
@@ -2231,6 +2291,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         syncLayer();
         ++g_tick;
+        if (m_player1) g_clicks.at = m_player1->getPositionX();
         trackMovers();
         if (g_moment.tick >= 0 && g_tick - g_moment.tick >= kMomentEnd) endMoment("you lived");
         if (g_doomUntil >= 0 && g_tick >= g_doomUntil) {
@@ -2242,7 +2303,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             g_settingsLogged = this;
             fast::forget();
             std::string const level = m_level ? std::string(m_level->m_levelName) : std::string();
-            if (std::exchange(g_clicksLevel, level) != level) g_clicks.before.clear();
+            if (std::exchange(g_clicksLevel, level) != level) g_clicks.now.clear(), g_clicks.trusted.clear(), g_clicks.before.clear();
             g_momentsSeen.clear();
             // v2.1.54: always stamps the version and the level, so a log says what produced it.
             plog::info("PIB version {}; level \"{}\"; debug graph {}, verbose log {}", Mod::get()->getVersion().toVString(),
