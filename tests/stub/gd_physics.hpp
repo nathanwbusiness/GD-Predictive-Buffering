@@ -131,6 +131,7 @@ inline void PlayerObject::update(float dt) {
     // The press counts for orbs from here to the next update.
     m_stateJumpBuffered = m_jumpBuffered; m_statePreJump = m_stateRingJump;
     m_touchedRing = m_touchedCustomRing = m_touchedGravityPortal = m_brokeBlockSincePress = false;
+    --m_stateNoAutoJump; --m_stateDartSlide; --m_stateFlipGravity; --m_stateHitHead; // 0x4e8187, what the letter blocks said
 }
 
 // ---- how the icon turns ------------------------------------------------------------
@@ -898,6 +899,15 @@ inline void GJBaseGameLayer::collisionCheckObjects(PlayerObject* p, std::vector<
                 if (r->hasBeenActivatedByPlayer(p) || r->m_isSpawnOnly) break;
                 playerTouchedRing(p, r); break;
             }
+            case GameObjectType::Special: // 0x31cdf6: the letter blocks
+                switch (o->m_objectID) {
+                    case 1755: p->m_stateDartSlide = 2; break;  // D: the wave slides along blocks
+                    case 1813: p->m_stateNoAutoJump = 2; break; // J: holding doesn't jump
+                    case 1859: p->m_stateHitHead = 2; break;    // H: a head hit stops you instead of killing you
+                    case 1829: if (p->m_isDashing) { p->stopDashing(); p->m_jumpBuffered = false; } break; // S: ends a dash
+                    default: break;
+                }
+                break;
             default: break;
         }
     }

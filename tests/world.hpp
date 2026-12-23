@@ -153,7 +153,7 @@ namespace test {
             for (auto const& o : l.objs) {
                 GameObject* q;
                 switch (o.type) {
-                    case Type::Solid: case Type::Hazard: case Type::Breakable: case Type::Slope: case Type::Decoration: q = new GameObject(); break;
+                    case Type::Solid: case Type::Hazard: case Type::Breakable: case Type::Slope: case Type::Decoration: case Type::Special: q = new GameObject(); break;
                     case Type::DashRing: case Type::GravityDashRing: q = make(std::type_identity<DashRingObject>{}); break;
                     case Type::TeleportPortal: case Type::TeleportOrb: q = make(std::type_identity<TeleportPortalObject>{}); break;
                     default: q = isRing(o.type) ? make(std::type_identity<RingObject>{}) : make(std::type_identity<EffectGameObject>{}); break;

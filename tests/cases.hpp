@@ -133,6 +133,24 @@ inline void dangers(Level& l, float x, Rng& r, int n) {
     }
 }
 
+// The letter blocks. They sit on blocks and say what those do to you.
+inline std::vector<Kind> letters() {
+    std::vector<Kind> k;
+    auto up = [](Level const& l, float h) { bool cube = l.mode == Mode::Cube || l.mode == Mode::Robot; float top = cube ? 300.f : l.mode == Mode::Ball ? 330.f : l.mode == Mode::Spider ? 360.f : 390.f; return l.flip ? top - h : 90 + h; };
+    // A row of blocks with a letter on each of the first `with`.
+    auto row = [up](Level& l, float x, float h, float tall, int many, int with, int id) {
+        l.objs.push_back(block(x + 15.f * many, up(l, h), 30.f * many, tall));
+        for (int i = 0; i < with; ++i) l.objs.push_back({Type::Special, x + 15 + 30.f * i, up(l, h), 30, tall + 10, id});
+    };
+    k.push_back({"D blocks, slide", [=](Level& l, float x, Rng& r) { float h = 15.f * ri(r, 1, 3); int n = ri(r, 4, 9); row(l, x, h / 2, h, n, n, 1755); }});
+    k.push_back({"D blocks, slide tunnel", [=](Level& l, float x, Rng& r) { float h = 15.f * ri(r, 1, 3), gap = 30.f * ri(r, 1, 3); int n = ri(r, 4, 9); row(l, x, h / 2, h, n, n, 1755); row(l, x, h + gap + 30, 60, n, n, 1755); }});
+    k.push_back({"D blocks that end before the block does", [=](Level& l, float x, Rng& r) { float h = 15.f * ri(r, 1, 3); int n = ri(r, 6, 10); row(l, x, h / 2, h, n, ri(r, 2, 4), 1755); }});
+    k.push_back({"H blocks", [=](Level& l, float x, Rng& r) { int n = ri(r, 3, 8); row(l, x, 30.f + 15 * ri(r, 2, 5), 30, n, n, 1859); }});
+    k.push_back({"J blocks", [=](Level& l, float x, Rng& r) { int n = ri(r, 3, 8); row(l, x, 15, 30, n, n, 1813); }});
+    k.push_back({"S blocks after a dash orb", [=](Level& l, float x, Rng& r) { l.objs.push_back({Type::DashRing, x, up(l, 10.f * ri(r, 2, 7)), 36, 36, 1704}); l.objs.push_back({Type::Special, x + 30.f * ri(r, 3, 7), up(l, 60), 30, 200, 1829}); }});
+    return k;
+}
+
 // A level where the timing of one click decides: some ticks doom you, some don't,
 // and the object can be reached before that. Tries `tries` made-up ones.
 inline bool interesting(Oracle& o, int from, int to) {
@@ -185,6 +203,14 @@ inline void addTests() {
     for (size_t k = 0; k < all.size(); ++k) for (auto m : kModes) for (int seed = 1; seed <= 2; ++seed)
         add(std::string(name(m)) + ": " + all[k].name + " " + std::to_string(seed), [=, kind = all[k]](CaseResult& st) {
             Level l = madeUp(std::string(name(m)) + " " + kind.name, m, kind, static_cast<int>(k) * 40 + static_cast<int>(m) * 5 + seed + g_fresh * 10007);
+            sweep(l, st, 14, 120, seed == 1 ? 10 : 45, 16, 4);
+        });
+
+    // ---- letter blocks: D in the wave the most, that's where levels use it
+    auto letter = letters();
+    for (size_t k = 0; k < letter.size(); ++k) for (auto m : kModes) for (int seed = 1; seed <= (m == Mode::Wave && k < 3 ? 10 : 2); ++seed)
+        add("letter blocks, " + std::string(name(m)) + ": " + letter[k].name + " " + std::to_string(seed), [=, kind = letter[k]](CaseResult& st) {
+            Level l = madeUp(std::string(name(m)) + " " + kind.name, m, kind, 12000 + static_cast<int>(k) * 80 + static_cast<int>(m) * 10 + seed + g_fresh * 10007);
             sweep(l, st, 14, 120, seed == 1 ? 10 : 45, 16, 4);
         });
 
@@ -445,7 +471,7 @@ inline void addTests() {
     // cube that falls to its death, so going into a portal isn't getting through. Your press has to take you
     // up between two rings: pressed too early you hit the first, too late the second.
     for (auto [n, t, id] : {std::tuple{"cube", Type::CubePortal, 12}, {"robot", Type::RobotPortal, 745}, {"ball", Type::BallPortal, 47}})
-        for (int upside = 0; upside < 2; ++upside) for (int mini = 0; mini < 2; ++mini) for (float speed : kSpeeds) for (int open : {5, 10, 16})
+        for (int upside = 0; upside < 2; ++upside) for (int mini = 0; mini < 2; ++mini) for (float speed : kSpeeds) for (int open : {5, 10, 16}) if (speed > 0.8f || !mini || open < 16) // that one leaves nothing to save
             add(std::string("portal trap: ") + n + ", " + std::to_string(open) + " ticks to get between them, speed " + std::format("{}", speed) + (mini ? ", mini" : "") + (upside ? ", upside down" : ""), [=](CaseResult& st) {
                 Level l = begin("portal trap", Mode::Wave, speed, mini, upside); l.free = true; l.floorY = -100000; l.y = 5000; l.ticks = 420;
                 float const s = xStep(speed), way = upside ? -1.f : 1.f, steep = mini ? 2.f : 1.f, x0 = 120 * s, y0 = l.y - way * steep * x0;
@@ -457,8 +483,10 @@ inline void addTests() {
                 };
                 float const near1 = 40 * s, near2 = near1 + 80;
                 ring(x0 + near1, y0 + way * (near1 * steep + reach)); ring(x0 + near2, y0 + way * (near2 * steep - reach));
-                // Spikes under your way kill everything that falls, soon enough for the mod to see it coming.
-                l.objs.push_back({Type::Hazard, x0 + near1 + 1000, y0 + way * (near1 * steep - 2 * open * s * steep - 30), 2000, 20, 8});
+                // Spikes climb along under your way and kill everything that falls, soon enough for the mod to see it coming.
+                float const under = 2 * open * s * steep + 30;
+                l.objs.push_back({Type::Hazard, x0 + near1 + 60, y0 + way * (near1 * steep - under - 150), 120, 320, 8});
+                for (int i = 0; i < 12; ++i) l.objs.push_back({Type::Hazard, x0 + near1 + 160 + 80 * i, y0 + way * ((near1 + 120 + 80 * i) * steep - under - 150), 80, 320, 8});
                 Oracle o(l); int saved = 0, fine = 0;
                 for (int window : {16, 24}) {
                     Tester k(l, window, st);
