@@ -1,5 +1,6 @@
 # v2.3.5
 - Fixed: a wave input that waits for the first tick past an edge now takes a later one, up to 4 ticks further, if that one gets through and the first would still crash. At a gravity portal, the mod could let go one tick before the tick that goes in.
+- Wave: also when the crash is further off than 0.25 seconds, an input waits up to 4 ticks if that turns the crash into getting through.
 
 # v2.3.4
 - Fixed: near a portal or spike that's turned at an angle, the look-ahead could pick a tick that is one or two off, so the wave let go just before a gravity portal instead of going into it. The game tests turned objects against your icon's own turned hitbox, and the hidden player's never turned.

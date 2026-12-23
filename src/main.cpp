@@ -1204,6 +1204,11 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             int const d = edge(most, soon ? kEdgeGain : kEdgeGainFar, soon ? kEdgeRoomSoon : kEdgeRoom);
             if (d > 0 && count(d) >= c0) return done(onward(d), WaveEdge, edgeText);
         }
+        // Further off than that: only a few ticks, and only if they turn the
+        // crash into getting through (just missing a gravity portal, say).
+        if (room0 > kEdgeNear && (usual == 0 || room0 < usual + spare))
+            for (int d = 1; d <= std::min(kEdgeOnward, W) && room(d) >= 0; ++d)
+                if (room(d) == kSurvived && room(d - 1) < e.horizon - kEdgeJump && count(d) >= c0) return done(d, WaveEdge, edgeText);
         return done(0, WaveSent, fmt::format("your next click has {}{} ticks to work with (crash in {} without one)",
             c0, c0 >= kNextEnough ? "+" : "", room0));
     }
