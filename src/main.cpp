@@ -529,8 +529,8 @@ namespace {
     constexpr int kWaveCheck = 120;   // before a wave input waits: ticks looked ahead for a dead end it would lead into
     constexpr int kWaveLook = 78;      // ticks looked ahead; lasting that long counts as getting through
     constexpr int kNextSoonest = 13;   // a next click sooner than this (54 ms) isn't counted on (it was 6 up to v2.4.1)
-    constexpr int kPastFirst = 2;      // ticks to wait past the first one that gets through, for space on both sides
-    constexpr int kFastRhythm = 6;     // ... except in a fast spam: there it's your usual gap minus this
+    constexpr int kPastFirstWait = 4;  // after a wait up to this, go one tick past the first one that works
+    constexpr int kFastRhythm = 16, kNextSoonestFast = 6; // ... except in a spam with a usual gap up to this
     constexpr int kTinyWait = 5, kTinyNear = 60; // a wait this short is worth it for a little more room, if you crash this soon
     constexpr int kTinyJump = 4;       // the room must grow this much in one tick: along a flat wall it only creeps
     constexpr int kNextNeed = 20;      // a next click works if you live this long after it
@@ -1138,7 +1138,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         // Nathan's clicks on Ashley Wave Trials 2 (Dec 22): 3% came within 13
         // ticks of the last one, but in a spam faster than a click per 17
         // ticks more than half did. There the next one really is coming.
-        int const soonest = usual > 0 ? std::clamp(usual - kFastRhythm, 6, kNextSoonest) : kNextSoonest;
+        int const soonest = usual > 0 && usual <= kFastRhythm ? kNextSoonestFast : kNextSoonest;
         auto count = [&](int d) { return known(w.counts, d, [&] { return e.nextClick(d, target, soonest, need, kNextEnough); }); };
         auto done = [&](int at, WaveCase t, std::string why) { w.at = at; w.kind = t; w.why = std::move(why); return w; };
 
@@ -1173,17 +1173,15 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         };
         auto const edgeText = fmt::format("it runs into an edge in {} ticks, from then on it gets past it", room0);
 
-        // The first tick that gets past something only just gets past it. A
-        // little later leaves space on both sides, as long as the ticks after
-        // it are as good (Nathan, v2.5.0).
+        // The first tick that gets past something only just gets past it. One
+        // more leaves space on both sides, if the two after it are as good.
+        // Two more, or one after a long wait, cost more than they gave: your
+        // next click then comes too late (tests/play.cpp, v2.5.2).
         auto centered = [&](int d) {
-            int wide = 0;
-            while (wide < 2 * kPastFirst && d + wide + 1 <= W) {
-                int c = room(d + wide + 1);
-                if (c < 0 || c < room(d) || count(d + wide + 1) < count(d)) break;
-                ++wide;
-            }
-            return d + wide / 2;
+            if (d > kPastFirstWait || d + 2 > W) return d;
+            for (int t : {d + 1, d + 2})
+                if (room(t) < room(d) || count(t) < count(d)) return d;
+            return d + 1;
         };
         // 1. Hardly any next click would save you: wait for the first tick
         //    that leaves enough of them, or the one that leaves the most.
