@@ -539,6 +539,7 @@ namespace {
     constexpr int kEdgeRoomSoon = 10;  // the same when you're about to crash: 19 ticks beat none
     constexpr int kSoonCrash = 24;     // "soon": crash within this, or before your usual next click
     constexpr int kEdgeHoldFar = 8, kEdgeHoldEarly = 12; // longest wait when the crash is further off, normally / for early clickers
+    constexpr int kEdgeHoldThrough = 12; // the same for a tick that lasts the whole look-ahead
     constexpr int kEdgeGain = 12, kEdgeGainFar = 24;  // ticks a move must win
     constexpr int kRhythmSpare = 8, kRhythmSpareEarly = 20; // your click lasts this much past your usual next one: leave it
     constexpr int kSpamGap = 30;       // clicks closer together than this are spam: no extra reach
@@ -1206,6 +1207,10 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             bool const soon = room0 < std::max(usual, kSoonCrash);
             int const most = soon ? W : std::min(W, early ? kEdgeHoldEarly : kEdgeHoldFar);
             int const d = edge(most, soon ? kEdgeGain : kEdgeGainFar, soon ? kEdgeRoomSoon : kEdgeRoom);
+            // A bit further is fine too if that tick gets all the way through,
+            // like the way into a gravity portal 10 ticks on (v2.4.1).
+            for (int t = most + 1; d < 0 && t <= std::min(kEdgeHoldThrough, W) && room(t) >= 0; ++t)
+                if (room(t) == kSurvived && count(t) >= c0) return done(t, WaveEdge, edgeText);
             if (d > 0 && count(d) >= c0) return done(onward(d), WaveEdge, edgeText);
         }
         // Further off than that: only a few ticks, and only if they turn the

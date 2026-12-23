@@ -4,7 +4,7 @@
 // Most ticks the hidden player spends flying through empty air or running
 // along flat ground. The game's own code takes about a microsecond for such a
 // tick, nearly all of it spent finding out that nothing is there. Here the
-// few numbers that change in it are kept in a mini struct and moved forward
+// few numbers that change in it are kept in a small struct and moved forward
 // with the same arithmetic the game uses (PlayerObject::updateJump and update
 // in GeometryDash.exe 2.2091, down to where it rounds to float). The moment
 // anything is near enough to matter, the game's own code runs that tick.
