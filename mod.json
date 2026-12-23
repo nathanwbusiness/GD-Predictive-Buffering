@@ -95,7 +95,7 @@
 			"type": "bool",
 			"name": "Shift Fast Spam",
 			"description": "Wave: in a fast, tight spam, delay most of your clicks by a few ticks when that gives you more room. You will feel it. Off: your rhythm is mostly left alone.",
-			"default": true
+			"default": false
 		},
 		"unsure-delay": {
 			"type": "int",

@@ -208,6 +208,7 @@ namespace {
     std::string g_curUpd;      // player updates during the current tick
     GJBaseGameLayer* g_settingsLogged = nullptr;
     long long g_frameUsedUs = 0; // re-check look-ahead spent this frame
+    long long g_takeoverUs = 0;  // the same for Wave Spam and Straight Fly
     std::string g_lastWhy;       // debug: the last decision
 
     // Your own clicks (when you made them, not when the mod sent them), for
@@ -249,15 +250,14 @@ namespace {
     // save you after them (Nathan: never take control of something that would
     // survive). Only when staying as you are for longer would lose the last way
     // out does the mod change the button. Your next click gives it back.
-    constexpr int kSpamStart = 3;      // (more saved fewer runs and touched as much) this many inputs in a row, each within kFastRhythm ticks of the last, is a spam
+    constexpr int kSpamStart = 3;      // this many inputs in a row, each within kFastRhythm ticks of the last, is a spam
     constexpr int kSpamPatience = 10;  // you've stopped if nothing comes for one and a half of your gaps and this
     constexpr int kSpamBeatLook = 72;  // a steady rhythm works if it gets this far
     constexpr int kSpamReach = 40;     // latest next click tried, in ticks from now
     constexpr int kSpamShift = 3;      // your rhythm, started a bit sooner or later
     constexpr int kSpamAgain = 8;      // nothing to do for a while: look again after this
-    constexpr int kSpamMargin = 0;     // steps in this many ticks before the last one that works: any more took over in runs you would have made
-    constexpr int kSpamStride = 4;     // looks for that tick in steps of this, then one by one
-    constexpr long long kSpamSoftUs = 5000, kSpamHardUs = 7000; // per look
+    constexpr int kSpamAhead = 5;      // your button is fine for now if it can stay this long; then looks again
+    constexpr long long kSpamFrameUs = 2000; // all looks in one frame together (Nathan: 5 ms each tick was extremely laggy)
     constexpr int kFlyRhythm = 28;     // ship: taps up to this far apart
     constexpr float kFlyRange = 24.f;  // ship: flying level = no more up and down than this over those inputs (30 is a block)
     constexpr float kFlyDrift = 8.f;   // and no further than this from the first of them to the last: more is climbing or diving
@@ -274,6 +274,7 @@ namespace {
         int flipped = 0;       // when the button last changed in the game
         int wait = -1;         // ticks until it changes, -1 = not worked out
         int look = 0;          // ticks until the mod looks again, when no change is needed
+        int lucky = 0;         // ship: which of the heights worked last, tried first
         void stop() { *this = AutoSpam{}; }
         // One of your inputs. True once it's a spam.
         bool add(int tick, float y, int most) {
@@ -616,6 +617,7 @@ constexpr int kNextSoonest = 13;   // fast spam, Shift Fast Spam on: a next clic
     constexpr long long kNudgeUs = 1500; // extra time to look at the next ticks when unsure
     constexpr int kTinyWait = 5, kTinyNear = 60; // a wait this short is worth it for a little more room, if you crash this soon
     constexpr int kTinyJump = 4;       // the room must grow this much in one tick: along a flat wall it only creeps
+    constexpr int kSteadyGaps = 2, kSteadyLook = 72; // this many rhythms must work for this long to count as a corridor to spam through
     constexpr int kNextNeed = 20;      // a next click works if you live this long after it
     constexpr int kNextEnough = 10;    // this many ticks that work are plenty for a person
     constexpr int kNextGain = 3;       // a move must win at least this many
@@ -933,13 +935,25 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         if (d < 0 || d > e.baseEnd || sim::overBudget()) return false;
         bool const target = !g_buf[0].gdHeld;
         if (!a.ship) return e.beat(d, target, a.gap, a.gap, kSpamBeatLook) > 0 || e.savable(d, target) == Res::Yes;
-        for (int k = 0; k <= kFlySteps; ++k)
-            for (float y : {a.home + kFlyStep * k, a.home - kFlyStep * k}) {
-                if (e.fly(d, target, y, 0, kFlyLook) >= kFlyLook) return true;
-                if (k == 0) break;
-            }
+        auto lasts = [&](int k) { // 0 = the height you fly at, then a step up, a step down, ...
+            float const y = a.home + kFlyStep * static_cast<float>(k % 2 ? (k + 1) / 2 : -k / 2);
+            return e.fly(d, target, y, 0, kFlyLook) >= kFlyLook;
+        };
+        if (lasts(a.lucky)) return true;
+        for (int k = 0; k <= 2 * kFlySteps && !sim::overBudget(); ++k)
+            if (k != a.lucky && lasts(k)) { a.lucky = k; return true; }
+        if (sim::overBudget()) return false;
         return e.savable(d, target) == Res::Yes; // not only level ones
     }
+
+    // Starts the clock for one look, or false if this frame's time is spent.
+    bool takeoverClock() {
+        long long const left = kSpamFrameUs - g_takeoverUs;
+        if (left < kSpamFrameUs / 10) return false;
+        sim::startClock(left * 3 / 4, left);
+        return true;
+    }
+    static void takeoverClockEnd() { g_takeoverUs += sim::elapsedUs(); }
 
     // The button changes in the game, by you or by the mod.
     void takeoverSend() {
@@ -982,13 +996,15 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         a.wait = -1;
         a.look = 0;
         if (b.realHeld == b.gdHeld) return true; // the mod was there first, or you took it back
-        sim::startClock(kSpamSoftUs, kSpamHardUs);
-        look::Engine e(this, p, b.gdHeld, a.ship ? kFlyLook : kSpamReach, a.ship ? kFlyLook : kWaveCheck);
-        e.waveGap = 2;
+        if (!takeoverClock()) { takeoverSend(); return true; }
         int const most = std::min(windowTicks(), kSpamReach);
+        look::Engine e(this, p, b.gdHeld, most, a.ship ? kFlyLook : kWaveCheck);
+        e.waveGap = 2;
         int d = 0;
-        while (e.ok && d <= most && !wayOn(e, d)) ++d;
-        if (!e.ok || d == 0 || d > most || sim::overBudget()) takeoverSend();
+        while (e.ok && d <= most && !sim::overBudget() && !wayOn(e, d)) ++d;
+        bool const sure = e.ok && d > 0 && d <= most && !sim::overBudget();
+        takeoverClockEnd();
+        if (!sure) takeoverSend();
         else a.wait = d;
         return true;
     }
@@ -1016,23 +1032,24 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     // there's no way out anymore?
     void watch(PlayerObject* p) {
         auto& a = g_spam;
-        sim::startClock(kSpamSoftUs, kSpamHardUs);
-        look::Engine e(this, p, g_buf[0].gdHeld, kSpamReach, a.ship ? kFlyLook : kWaveCheck);
-        e.waveGap = 2;
         a.look = 1;
-        if (!e.ok) return;
-        int const last = std::min(kSpamReach, e.baseEnd);
-        int d = last;
-        while (d >= 0 && !wayOn(e, d)) d -= kSpamStride;
-        if (d < 0) { // nothing saves you: it stays your click
-            if (wayOn(e, 0)) d = 0; else return;
+        if (!takeoverClock()) return;
+        look::Engine e(this, p, g_buf[0].gdHeld, kSpamAhead, a.ship ? kFlyLook : kWaveCheck);
+        e.waveGap = 2;
+        if (e.ok) {
+            // Nearly always it can stay as it is for a few more ticks, and one
+            // way on from there shows that. Only when there's none is it time
+            // to find the last tick that has one. The soonest go first: that
+            // there's no way on takes the longest to find out.
+            int const last = std::min(kSpamAhead, e.baseEnd);
+            int d = -1;
+            if (last == kSpamAhead && wayOn(e, last)) d = last;
+            else while (d < last && wayOn(e, d + 1)) ++d;
+            if (d == kSpamAhead) a.look = kSpamAhead;                        // from there it still has this way on
+            else if (d > 0 && sim::overBudget()) a.look = d;                // not sure about later: look again then
+            else if (d >= 0) { a.look = 0; a.wait = d; }
         }
-        if (d == last && last == kSpamReach) { a.look = kSpamAgain; return; }
-        while (d < last && wayOn(e, d + 1)) ++d;
-        d = std::max(0, d - kSpamMargin);
-        if (d > kSpamAgain) { a.look = kSpamAgain; return; }
-        a.look = 0;
-        a.wait = d;
+        takeoverClockEnd();
     }
 
     // Ship: stay at the height you were flying at. If something is in the way
@@ -1040,8 +1057,9 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     void flyLevel(PlayerObject* p) {
         auto& a = g_spam;
         if (--a.look <= 0) {
+            if (!takeoverClock()) a.look = 1;
+            else {
             a.look = kFlyAgain;
-            sim::startClock(kSpamSoftUs, kSpamHardUs);
             bool const held = g_buf[0].gdHeld;
             look::Engine e(this, p, held, 0, kFlyLook);
             int most = -1;
@@ -1053,6 +1071,8 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                     if (k == 0) break;
                 }
             a.height = best;
+            takeoverClockEnd();
+            }
         }
         bool const want = look::steer(a.height, p->getPositionY(), p->m_yVelocity, p->m_isUpsideDown);
         if (want != g_buf[0].gdHeld && g_tick - a.flipped >= look::kSteerRest) {
@@ -1068,9 +1088,10 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     void planSpam(PlayerObject* p) {
         bool const target = !g_buf[0].gdHeld;
         int const since = std::max(0, g_tick - g_spam.flipped), gap = g_spam.gap;
-        sim::startClock(kSpamSoftUs, kSpamHardUs);
-        look::Engine e(this, p, g_buf[0].gdHeld, kSpamReach, kWaveCheck);
         int const mine = std::max(0, gap - since);
+        if (!takeoverClock()) { g_spam.look = 1; return; }
+        struct End { ~End() { g_takeoverUs += sim::elapsedUs(); } } end;
+        look::Engine e(this, p, g_buf[0].gdHeld, kSpamReach, kWaveCheck);
         if (!e.ok) { g_spam.wait = mine; return; }
         int const first = since >= 2 ? 0 : 2 - since, last = std::min(kSpamReach, e.baseEnd);
         // 0, 1 later, 1 sooner, 2 later, ...
@@ -1541,6 +1562,13 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 if (c >= kNextEnough) break;
             }
             int const cb = w.counts[best];
+            // In a straight corridor a steady spam that starts with this
+            // click gets through too. Waiting would only cut that click
+            // short, and then the next one comes too late (testing thread).
+            int steady = 0;
+            if (best > 0 && (usual == 0 || fast) && room0 <= kFastRhythm)
+                for (int g = kNextSoonestFast; g <= kFastRhythm && steady < kSteadyGaps; ++g) steady += e.beat(0, target, g, g, kSteadyLook) > 0;
+            if (steady >= kSteadyGaps) return done(0, WaveSent, "a steady spam gets through from here");
             if (best > 0 && cb >= c0 + kNextGain)
                 return done(best, WaveFew, fmt::format("from now only {} ticks work for your next click, from then on {}{} (crash in {} without one)",
                     c0, cb, cb >= kNextEnough ? "+" : "", room0));
@@ -1931,6 +1959,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         if (isLastTick) {
             drawDebugGraph();
             g_frameUsedUs = 0; // a new frame starts
+            g_takeoverUs = 0;
         }
         g_inOurCmd = false;
         g_inOrigCmd = true;
