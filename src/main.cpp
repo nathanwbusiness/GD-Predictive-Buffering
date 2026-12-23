@@ -415,8 +415,8 @@ namespace {
 
     // At the start of a level, and again when you changed something.
     void logSettings(bool always) {
-        std::string const now = fmt::format("PIB settings: buffer window {}, wave spam {}, straight fly {}, shortest wave click {}{}, holding on wins {}, far gap {}, first spam click {}, remembers clicks {}, shift fast spam {}, unsure delay {}, longest wave wait {}",
-            windowTicks(), setting<bool>("wave-spam") ? "on" : "off", setting<bool>("ship-straight-fly") ? "on" : "off", waveClickLimit(), setting<bool>("limit-all-modes") ? " (every mode)" : "", setting<bool>("hold-through") ? "on" : "off",
+        std::string const now = fmt::format("PIB settings: mod {}, buffer window {}, wave spam {}, straight fly {}, shortest wave click {}{}, holding on wins {}, far gap {}, first spam click {}, remembers clicks {}, shift fast spam {}, unsure delay {}, longest wave wait {}",
+            enabled() ? "on" : "off", windowTicks(), setting<bool>("wave-spam") ? "on" : "off", setting<bool>("ship-straight-fly") ? "on" : "off", waveClickLimit(), setting<bool>("limit-all-modes") ? " (every mode)" : "", setting<bool>("hold-through") ? "on" : "off",
                 farGap(), setting<bool>("spam-first-click") ? "on" : "off", setting<bool>("remember-clicks") ? "on" : "off", setting<bool>("shift-fast-spam") ? "on" : "off", unsureDelay(), mostWait());
         if (std::exchange(g_settingsLine, now) != now || always) plog::info("{}", now);
     }
