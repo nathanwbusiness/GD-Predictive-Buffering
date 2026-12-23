@@ -295,7 +295,7 @@ inline void addTests() {
     // ---- a new attempt starts clean: a press that was waiting doesn't fire in it
     for (int release = 0; release < 2; ++release) add(std::string("respawn: a waiting press ") + (release ? "you already let go of" : "you still hold"), [=](CaseResult& st) {
         Level l = begin("respawn", Mode::Cube); for (float x : {260.f, 290.f, 320.f}) l.objs.push_back(onGround(l, x));
-        testgame::settings = {{"enabled", 1}, {"debug-graph", 0}, {"buffer-window", 16}, {"verbose-log", 0}};
+        testgame::settings = defaults(16);
         // The jump that clears all three starts on tick 166: with a window of 16, a press on 151 to
         // 165 has to wait for it. (Until Dec 23 this pressed on 100 to 149, where no tick helps.)
         int waiting = 0;

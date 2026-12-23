@@ -4,6 +4,7 @@
 //   ./check [part of a test's name] [-v]     run some of them, -v prints every failure
 //   ./check "ball: teleport" -log "press 94"   what the mod says about those runs
 //   ./check -part 1/4                        run a quarter of them
+//   ./check -set shift-fast-spam 0           play with this setting instead of its default
 //   ./check -fresh 7                         the same tests on made-up levels nobody has seen yet
 //
 // Every test plays a level with the mod's real code. What's right comes from
@@ -41,9 +42,20 @@ namespace test {
         std::vector<CCPoint> path;
     };
 
+    // The settings as they come, from Nathan's interview answers. The two that play for you are off.
+    inline std::map<std::string, long long> g_set; // -set
+    inline std::map<std::string, long long> defaults(int window, bool on = true) {
+        std::map<std::string, long long> s{{"enabled", on}, {"debug-graph", 0}, {"buffer-window", window}, {"verbose-log", 0}, {"wave-spam", 0}, {"ship-straight-fly", 0},
+            {"wave-click-limit", 8}, {"limit-all-modes", 0}, {"hold-through", 1}, {"far-gap", 60}, {"spam-first-click", 1}, {"shift-fast-spam", 1},
+            {"unsure-delay", 2}, {"find-cases", 1}};
+        for (auto& [k, v] : g_set) s[k] = v;
+        return s;
+    }
+
     struct Tester {
         Level const& l; int window; CaseResult& st;
         std::string where;
+        std::map<std::string, long long> with;        // settings that aren't at their default
         Tester(Level const& l, int window, CaseResult& st) : l(l), window(window), st(st) {}
 
         void fail(std::string const& kind, std::string const& text) {
@@ -54,7 +66,8 @@ namespace test {
 
         // Plays the clicks with the mod, next to a plain game that gets what the mod sent.
         Run play(std::vector<Click> const& clicks, int ticks, bool on = true, int settled = 100) {
-            testgame::settings = {{"enabled", on}, {"debug-graph", 0}, {"buffer-window", window}, {"verbose-log", 0}};
+            testgame::settings = defaults(window, on);
+            for (auto& [k, v] : with) testgame::settings[k] = v;
             where.clear();
             for (auto const& c : clicks) if (where.size() < 90) where += std::string(where.empty() ? "" : " ") + (c.player ? "P2 " : "") + (c.down ? "press " : "release ") + std::to_string(c.tick);
             where += ", window " + std::to_string(window);
@@ -169,10 +182,19 @@ namespace test {
                 o.replay(before, c.tick);
                 if (o.w.dead() || o.w.g->m_gameState.m_isDualMode) continue;
                 State s; grab(o.w, s);
-                judge(o, s, c.tick, c.down, sent - c.tick, tapped, r.slow.count(c.tick));
+                // Does it get through with what you really click from here on?
+                auto survives = [&] {
+                    put(o.w, s); size_t k = 0;
+                    for (int t = c.tick; t < c.tick + Oracle::kSafe && !o.w.dead(); ++t) {
+                        std::vector<Click> now; for (; k < r.played.size() && r.played[k].tick <= t; ++k) if (r.played[k].tick == t && !r.played[k].player) now.push_back(r.played[k]);
+                        o.w.tick(now);
+                    }
+                    return !o.w.dead();
+                };
+                judge(o, s, c.tick, c.down, sent - c.tick, tapped, r.slow.count(c.tick), survives);
             }
         }
-        void judge(Oracle& o, State const& s, int t, bool down, int wait, bool tapped, bool slow) {
+        void judge(Oracle& o, State const& s, int t, bool down, int wait, bool tapped, bool slow, std::function<bool()> const& survives) {
             bool ship = s.d.m_isShip, robot = s.d.m_isRobot, wave = s.d.m_isDart, dash = s.d.m_isDashing;
             bool lost = wait > 900;
             std::string mode = wave ? "wave" : ship ? "ship" : robot ? "robot" : s.d.m_isBird ? "ufo" : s.d.m_isBall ? "ball" : s.d.m_isSpider ? "spider" : s.d.m_isSwing ? "swing" : "cube";
@@ -203,7 +225,7 @@ namespace test {
                 } else if (now == Can::No && dash) {
                     for (int d = 1; d <= window; ++d) if (o.savable(s, t, d, down) == Can::Yes) { if (slow) { ++st.late; return; } return fail("not saved", what + ": letting go " + std::to_string(d) + " later lives"); }
                 }
-                if (wave && !dash && !lost) waveRules(o, s, t, down, wait, what, slow);
+                if (wave && !dash && !lost) waveRules(o, s, t, down, wait, what, slow, survives);
                 if (dash && wait > 0 && now == Can::Yes) return fail("held for nothing", what + " (dash)");
                 return;
             }
@@ -256,10 +278,12 @@ namespace test {
         //  - Else, if a wait within the Buffer Window gets straight through a gap at most 60 ticks away,
         //    the input waits for that, also if letting go in time could save it (1, 4, 4b, 7).
         //  - A gap further away is worth 4 ticks at most, if the input can still be fixed (4).
+        //    Not demanded if your next clicks do get it through: "never take control of something that would
+        //    survive" (Dec 23, 06:50). The mod can't know them, so there either answer is fine.
         //  - A fix only counts if every click and let-go in it lasts 8 ticks or more. An input without one
         //    waits for a tick that has one (3).
         static constexpr int kGapNear = 60, kGapEdge = 4, kFarWait = 4;
-        void waveRules(Oracle& o, State const& s, int t, bool down, int wait, std::string const& what, bool slow) {
+        void waveRules(Oracle& o, State const& s, int t, bool down, int wait, std::string const& what, bool slow, std::function<bool()> const& survives) {
             int crash = o.alone(s, t, 0, down, Oracle::kSafe);
             if (crash >= Oracle::kSafe) return;
             auto through = [&](int d) { return o.alone(s, t, d, down, d + Oracle::kSafe) >= d + Oracle::kSafe; };
@@ -269,11 +293,13 @@ namespace test {
                 if (first > 0) {
                     if (through(wait)) return;
                     if (slow) { ++st.late; return; }
+                    if (survives()) return;
                     return fail("not straight through", what + ": crashes in " + std::to_string(crash) + ", " + std::to_string(first) + " ticks later gets straight through");
                 }
                 if (o.fixable(s, t, wait, down) != Can::No && (wait == 0 ? o.savable(s, t, 0, down) != Can::Yes || o.fixable(s, t, 0, down) == Can::Yes : true)) return;
                 for (int d = 1; d <= window; ++d) if (o.fixable(s, t, d, down) == Can::Yes) {
                     if (slow) { ++st.late; return; }
+                    if (survives()) return;
                     return fail("counts on a micro click", what + ": only clicks shorter than 8 ticks save you, " + std::to_string(d) + " ticks later you don't need them");
                 }
             } else if (crash > kGapNear + kGapEdge && wait > kFarWait && first > 0 && o.fixable(s, t, 0, down) == Can::Yes)
@@ -346,6 +372,7 @@ namespace test {
     inline Obj onGround(Level const& l, float x) { return spike(x, ground(l), l.flip); }
 
 #include "cases.hpp"
+#include "takeover.hpp"
 }
 
 int main(int argc, char** argv) {
@@ -357,10 +384,12 @@ int main(int argc, char** argv) {
         if (a == "-v") g_verbose = true;
         else if (a == "-fresh" && i + 1 < argc) g_fresh = std::atoi(argv[++i]);
         else if (a == "-log" && i + 1 < argc) g_log = argv[++i];
+        else if (a == "-set" && i + 2 < argc) { g_set[argv[i + 1]] = std::atoll(argv[i + 2]); i += 2; }
         else if (a == "-part" && i + 1 < argc) std::sscanf(argv[++i], "%d/%d", &part, &parts), --part;
         else only = a;
     }
     addTests();
+    addTakeovers();
     int pass = 0, failed = 0, n = 0; long long checks = 0, decided = 0, held = 0, late = 0, orb = 0;
     std::map<std::string, std::pair<int, int>> groups;
     for (auto& t : g_tests) {
@@ -380,6 +409,10 @@ int main(int argc, char** argv) {
     for (auto& [k, v] : groups) std::printf("%-28s %4d passed %4d failed\n", k.c_str(), v.first, v.second);
     if (!g_kinds.empty()) std::printf("\n");
     for (auto& [k, v] : g_kinds) std::printf("%-28s %6d times\n", k.c_str(), v);
+    if (!g_moved.empty()) std::printf("\nclicks changed in flights that get through as played\n");
+    for (auto& [k, v] : g_moved) std::printf("%-52s %6d of %d\n", k.c_str(), v.first, v.second);
+    if (!g_shares.empty()) std::printf("\n%-52s %6s %8s %12s %10s %6s\n", "players who get through", "runs", "no mod", "without it", "with it", "lost");
+    for (auto& [k, v] : g_shares) std::printf("%-52s %6d %7.1f%% %11.1f%% %9.1f%% %6d\n", k.c_str(), v.runs, 100.0 * v.none / v.runs, 100.0 * v.without / v.runs, 100.0 * v.with / v.runs, v.lost);
     std::printf("\nTOTAL: %d passed, %d failed (%lld inputs judged by the oracle, %lld of them held back; %lld saves missed because the look-ahead ran out of time; %lld presses only saved by letting go before an orb, not judged; %lld checks)\n", pass, failed, decided, held, late, orb, checks);
     return failed ? 1 : 0;
 }
