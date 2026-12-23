@@ -187,7 +187,23 @@ namespace test {
                 if (o.w.dead() || o.w.g->m_gameState.m_isDualMode) continue;
                 State s; grab(o.w, s);
                 // Does it get through with what you really click from here on?
+                // Or are you in a steady beat, and does the next click of that beat save you? Nathan, Dec 23: in spam
+                // it should feel like they're spamming how they're spamming. Then no wait is asked for (nor forbidden).
+                auto onBeat = [&] {
+                    std::vector<int> last; for (auto& q : r.played) if (!q.player && q.tick <= c.tick) last.push_back(q.tick);
+                    if (last.size() < 3) return false;
+                    int const a = last.back() - last[last.size() - 2], b = last[last.size() - 2] - last[last.size() - 3], beat = (a + b) / 2;
+                    if (std::max(a, b) > 30 || std::min(a, b) < 4 || std::abs(a - b) > std::max(a, b) / 3) return false;
+                    int good = 0;
+                    for (int next = std::max(1, beat - 2); next <= beat + 2; ++next) {
+                        put(o.w, s); for (int t = 0; t < next && !o.w.dead(); ++t) o.w.tick(t ? std::vector<Click>{} : std::vector<Click>{{c.tick, c.down}});
+                        if (o.w.dead()) continue;
+                        State then; grab(o.w, then); good += o.savable(then, c.tick + next, 0, !c.down) == Can::Yes;
+                    }
+                    return good >= 3;
+                };
                 auto survives = [&] {
+                    if (onBeat()) return true;
                     put(o.w, s); size_t k = 0;
                     for (int t = c.tick; t < c.tick + Oracle::kSafe && !o.w.dead(); ++t) {
                         std::vector<Click> now; for (; k < r.played.size() && r.played[k].tick <= t; ++k) if (r.played[k].tick == t && !r.played[k].player) now.push_back(r.played[k]);

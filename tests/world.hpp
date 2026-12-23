@@ -44,6 +44,9 @@ namespace test {
         bool old = false;                     // made before 2.2: keeps two of the game's old bugs
         double yVel = 0;
         int ticks = 500;
+        // Objects that move: number `obj` goes `dy` up in `over` ticks, slowly at first, once player 1 is at x.
+        struct Move { size_t obj; float x, dy, over; };
+        std::vector<Move> moves;
         // A teleport that picks one of several exits: nobody can know what a click there leads to.
         bool random() const {
             for (auto const& o : objs) if (o.target && std::count_if(objs.begin(), objs.end(), [&](Obj const& e) { return e.group == o.target; }) > 1) return true;
@@ -206,6 +209,7 @@ namespace test {
                 p->m_touchingRings->removeAllObjects(); p->clearLogs();
                 start(p, l);
             }
+            moving.assign(l.moves.size(), 0); for (auto const& m : l.moves) objs[m.obj]->m_pos.y = l.objs[m.obj].y;
             for (auto& o : objs) { o->m_isDisabled = o->m_isDisabled2 = false; if (auto* e = dynamic_cast<EnhancedGameObject*>(o.get())) e->m_activated = e->m_activatedByPlayer1 = e->m_activatedByPlayer2 = false; }
             auto& s = g->m_gameState;
             s.m_isFreeMode = l.free;
@@ -217,12 +221,22 @@ namespace test {
             if (l.dual) g->toggleDualMode(nullptr, true, p, true);
             g->m_fx.clear();
         }
+        std::vector<int> moving; // how long each move has been going on
+        void moveObjects() {
+            for (size_t i = 0; i < moving.size(); ++i) {
+                auto const& m = level->moves[i];
+                if (!moving[i] && g->m_player1->m_pos.x < m.x) continue;
+                float const part = std::min(1.f, static_cast<float>(++moving[i]) / m.over);
+                objs[m.obj]->m_pos.y = level->objs[m.obj].y + m.dy * part * part;
+            }
+        }
         PlayerObject* player(int i) { return i ? g->m_player2 : g->m_player1; }
         bool dead() { return g->m_player1->m_isDead || (g->m_gameState.m_isDualMode && g->m_player2->m_isDead); }
         void tick(std::vector<Click> const& clicks = {}) {
             for (auto const& c : clicks) g->m_queuedButtons.push_back({1, c.down, c.player == 1, 0, 0});
             GameManager::get()->m_playLayer = g; testgame::playLayer = g;
             g->gameTick(0.25f, true);
+            moveObjects();
         }
     };
 
