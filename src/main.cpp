@@ -257,7 +257,8 @@ namespace {
     // save you after them (Nathan: never take control of something that would
     // survive). Only when staying as you are for longer would lose the last way
     // out does the mod change the button. Your next click gives it back.
-    constexpr int kSpamStart = 3;      // this many inputs in a row, each within kFastRhythm ticks of the last, is a spam
+    constexpr int kSpamStart = 3;      // this many inputs in a row, each within kSpamRhythm ticks of the last, is a spam
+    constexpr int kSpamRhythm = 26;    // Wave Spam: a corridor one block high takes 23 ticks from wall to wall at normal speed
     constexpr int kSpamPatience = 10;  // you've stopped if nothing comes for one and a half of your gaps and this
     constexpr int kSpamBeatLook = 72;  // a steady rhythm works if it gets this far
     constexpr int kSpamReach = 40;     // latest next click tried, in ticks from now
@@ -1050,7 +1051,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         if (!takeoverFits(p)) return false;
         a.ship = p->m_isShip;
         auto& b = g_buf[0];
-        bool const enough = a.add(g_tick, p->getPositionY(), a.ship ? kFlyRhythm : kFastRhythm);
+        bool const enough = a.add(g_tick, p->getPositionY(), a.ship ? kFlyRhythm : kSpamRhythm);
         if (a.mod) a.at.assign(a.at.size(), p->getPositionY()); // those heights were the mod's
         if (!a.on) {
             if (!enough) return false;
