@@ -2034,7 +2034,7 @@ class $modify(PIBPlayLayer, PlayLayer) {
         // can't die yet, right after a respawn, which filled the log).
         bool wasDead = player && player->m_isDead;
         PlayLayer::destroyPlayer(player, object);
-        if (debugGraph() && !sim::running && player == m_player1 && !wasDead && player->m_isDead && g_realDeathLogs++ < 300) {
+        if ((debugGraph() || verboseLog()) && !sim::running && player == m_player1 && !wasDead && player->m_isDead && g_realDeathLogs++ < 300) {
             auto pos = player->getPosition();
             // v2.1.47: where the killer is now against where the level put it
             // (a moved or rotated hazard is one the look-ahead can't foresee).
