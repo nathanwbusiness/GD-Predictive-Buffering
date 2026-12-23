@@ -83,7 +83,7 @@
 			"description": "Wave: how far ahead a crash may be, in ticks, and still delay your input by more than 4 ticks. 60 ticks is a quarter of a second.",
 			"default": 60,
 			"min": 0,
-			"max": 78
+			"max": 150
 		},
 		"spam-first-click": {
 			"type": "bool",

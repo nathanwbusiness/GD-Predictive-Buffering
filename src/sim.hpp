@@ -1688,6 +1688,24 @@ namespace look {
             return 0;
         }
 
+        // The same for one uneven rhythm: this input lasts `mine` ticks, the
+        // next one `other`, and so on, as when a spam climbs or drops.
+        int rhythm(int d, bool target, int mine, int other, int len) {
+            if (!has(d)) return 0;
+            load(levels[0][d]);
+            bool on = target;
+            int left = mine;
+            for (int u = d; u < d + len; ++u, --left) {
+                if (sim::overBudget()) return -1;
+                if (left == 0) { on = !on; left = on == target ? mine : other; }
+                St st = step(on, u);
+                if (st == St::Timeout) return -1;
+                if (st == St::Died) return 0;
+                if (st == St::Unknown || cur.mode != fast::Dart) return 1;
+            }
+            return 1;
+        }
+
         // v2.1.29 (Nathan, green orb): a press you keep holding fires the
         // first orb it reaches (cube, ball, robot, spider fire a held press
         // on overlap). Returns the tick that happens on, holding from tick

@@ -226,6 +226,13 @@ namespace {
             t.push_back(tick);
             if (t.size() > 5) t.erase(t.begin());
         }
+        // How long this input will last if you go on as you did, and the one
+        // after it: as long as the last two of their kind. The last entry is
+        // the input that's being decided. 0 = not known.
+        std::pair<int, int> lengths() const {
+            size_t const n = t.size();
+            return n < 3 ? std::pair{0, 0} : std::pair{t[n - 2] - t[n - 3], t[n - 1] - t[n - 2]};
+        }
         // Your rhythm: how many ticks after this click the next one usually
         // comes, or 0 when your last gaps were too uneven to say. Presses and
         // releases can have different lengths, so the gap two back (the same
@@ -607,6 +614,7 @@ namespace {
     constexpr int kTrustedDoom = 28;
     // Wave rule (v2.2.0), tuned with tests/play.cpp.
     constexpr int kWaveCheck = 120;   // before a wave input waits: ticks looked ahead for a dead end it would lead into
+    constexpr int kFarLook = 150;     // a hold that gets through is looked at for this long too
     constexpr int kWaveLook = 78;      // ticks looked ahead; lasting that long counts as getting through
 constexpr int kNextSoonest = 13;   // fast spam, Shift Fast Spam on: a next click sooner than this isn't counted on
     constexpr int kPastFirstWait = 4;  // after a wait up to this, go one tick past the first one that works
@@ -617,7 +625,7 @@ constexpr int kNextSoonest = 13;   // fast spam, Shift Fast Spam on: a next clic
     constexpr long long kNudgeUs = 1500; // extra time to look at the next ticks when unsure
     constexpr int kTinyWait = 5, kTinyNear = 60; // a wait this short is worth it for a little more room, if you crash this soon
     constexpr int kTinyJump = 4;       // the room must grow this much in one tick: along a flat wall it only creeps
-    constexpr int kSteadyGaps = 2, kSteadyLook = 72; // this many rhythms must work for this long to count as a corridor to spam through
+    constexpr int kSteadyGaps = 2, kSteadyLook = 72, kRhythmOff = 2; // this many rhythms must work for this long to count as a corridor to spam through
     constexpr int kNextNeed = 20;      // a next click works if you live this long after it
     constexpr int kNextEnough = 10;    // this many ticks that work are plenty for a person
     constexpr int kNextGain = 3;       // a move must win at least this many
@@ -1434,6 +1442,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     // leaves you with no way out is dropped if your own timing has one.
     WavePick pickWave(look::Engine& e, bool target, int usual, int window) {
         WavePick w = pickWaveTick(e, target, usual, window);
+        lookFarther(e, w, target, usual, window);
         if (w.at <= 0) return w;
         int const look = std::exchange(e.horizon, kWaveCheck);
         bool const trap = e.savable(w.at, target) == Res::No && e.savable(0, target) == Res::Yes;
@@ -1445,6 +1454,38 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         }
         return w;
     }
+    // "Gets through on its own" means for kWaveLook ticks. A long diagonal can
+    // still end in a spike just behind that (Nathan, Ashley Wave Trials 2 at
+    // 2.85%: the mod's tick crashed 86 ticks later, one 14 ticks on didn't).
+    // So if it does, the first tick that lasts the longer look wins. Your own
+    // timing gives way by more than a few ticks only if that crash is within
+    // Far Gaps, and never when you have a rhythm: you'd click again before it.
+    void lookFarther(look::Engine& e, WavePick& w, bool target, int usual, int window) {
+        int const at = w.at;
+        if (at < 0 || at >= static_cast<int>(w.rooms.size()) || w.rooms[at] != kSurvived) return;
+        if (!setting<bool>("hold-through") || usual > 0) return;
+        int const look = std::exchange(e.horizon, kFarLook);
+        int const crash = e.room(at, target);
+        int const last = std::min({window, e.baseEnd, at > 0 || crash <= farGap() ? window : kEdgeOnward});
+        int d = at;
+        if (crash >= 0 && crash != kSurvived) {
+            for (d = at + 1; d <= last; ++d) {
+                int const r = e.room(d, target);
+                if (r == kSurvived) break;
+                if (r < 0) d = last;
+            }
+            if (d > last) d = at;
+            else if (d + 2 <= last && e.room(d + 1, target) == kSurvived && e.room(d + 2, target) == kSurvived) ++d; // not right at its corner
+        }
+        e.horizon = look;
+        if (d == at) return;
+        w.why = fmt::format("holding from {} tick(s) later would crash in {} ticks, from here on it gets through", at, crash);
+        w.kind = WaveOneGo;
+        w.at = d;
+        while (static_cast<int>(w.rooms.size()) <= d) w.rooms.push_back(-1);
+        w.rooms[d] = kSurvived;
+    }
+
     // Out of time, so nothing is proven. A look at the next few ticks costs
     // little: if this one crashes soon and one of those gets through (or
     // lasts much longer) with nothing else pressed, that one wins (Unsure
@@ -1461,6 +1502,15 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             if (r == kSurvived || (target && e.startWave && r >= now + kEdgeGain)) return d;
         }
         return 0;
+    }
+    bool ownRhythm(look::Engine& e, bool target) {
+        auto const [mine, other] = g_clicks.lengths();
+        if (mine <= 0) return false;
+        for (int far = 0; far <= kRhythmOff; ++far)
+            for (int i = -far; i <= far; ++i)
+                for (int j = -far; j <= far; ++j)
+                    if (std::max(std::abs(i), std::abs(j)) == far && mine + i > 1 && other + j > 1 && e.rhythm(0, target, mine + i, other + j, kBeatLook) > 0) return true;
+        return false;
     }
     WavePick pickWaveTick(look::Engine& e, bool target, int usual, int window) {
         WavePick w;
@@ -1492,6 +1542,9 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                          : done(0, WaveUnsure, "the look-ahead ran out of time");
         }
         int const W = std::min(window, e.baseEnd); // the Buffer Window is the only limit
+        // A fast spam that gets through at your own rhythm, or a tick or two
+        // off it, stays exactly as you click it.
+        if (fast && !setting<bool>("shift-fast-spam") && ownRhythm(e, target)) return done(0, WaveSent, "your rhythm gets through");
 
         // The first tick that gets past something only just gets past it. One
         // more leaves space on both sides, if the two after it are as good.
@@ -1562,12 +1615,14 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 if (c >= kNextEnough) break;
             }
             int const cb = w.counts[best];
-            // In a straight corridor a steady spam that starts with this
+            // In a corridor to spam through, a spam that starts with this
             // click gets through too. Waiting would only cut that click
             // short, and then the next one comes too late (testing thread).
             int steady = 0;
-            if (best > 0 && (usual == 0 || fast) && room0 <= kFastRhythm)
-                for (int g = kNextSoonestFast; g <= kFastRhythm && steady < kSteadyGaps; ++g) steady += e.beat(0, target, g, g, kSteadyLook) > 0;
+            if (best > 0 && usual == 0 && room0 <= kFastRhythm)
+                for (int g = kNextSoonestFast; g <= kFastRhythm; ++g)
+                    for (int uneven : {0, 2, -2, 4, -4}) // it can climb or drop
+                        if (steady < kSteadyGaps && g - uneven / 2 > 1) steady += e.rhythm(0, target, g + uneven / 2, g - uneven / 2, kSteadyLook) > 0;
             if (steady >= kSteadyGaps) return done(0, WaveSent, "a steady spam gets through from here");
             if (best > 0 && cb >= c0 + kNextGain)
                 return done(best, WaveFew, fmt::format("from now only {} ticks work for your next click, from then on {}{} (crash in {} without one)",
