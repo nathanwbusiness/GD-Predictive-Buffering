@@ -1515,10 +1515,10 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     bool ownRhythm(look::Engine& e, bool target) {
         auto const [mine, other] = g_clicks.lengths();
         if (mine <= 0) return false;
-        for (int far = 0; far <= kRhythmOff; ++far)
-            for (int i = -far; i <= far; ++i)
-                for (int j = -far; j <= far; ++j)
-                    if (std::max(std::abs(i), std::abs(j)) == far && mine + i > 1 && other + j > 1 && e.rhythm(0, target, mine + i, other + j, kBeatLook) > 0) return true;
+        for (int off = 0; off <= kRhythmOff; ++off)
+            for (int i = -off; i <= off; ++i)
+                for (int j = -off; j <= off; ++j)
+                    if (std::max(std::abs(i), std::abs(j)) == off && mine + i > 1 && other + j > 1 && e.rhythm(0, target, mine + i, other + j, kBeatLook) > 0) return true;
         return false;
     }
     WavePick pickWaveTick(look::Engine& e, bool target, int usual, int window) {
