@@ -203,6 +203,7 @@ namespace test {
                 } else if (now == Can::No && dash) {
                     for (int d = 1; d <= window; ++d) if (o.savable(s, t, d, down) == Can::Yes) { if (slow) { ++st.late; return; } return fail("not saved", what + ": letting go " + std::to_string(d) + " later lives"); }
                 }
+                if (wave && !dash && !lost) waveRules(o, s, t, down, wait, what, slow);
                 if (dash && wait > 0 && now == Can::Yes) return fail("held for nothing", what + " (dash)");
                 return;
             }
@@ -248,6 +249,35 @@ namespace test {
             if (wait < first && o.savable(s, t, wait, true) != Can::No) return;
             if (wait < first) return fail("not saved", what + ": still dooms you, " + std::to_string(first) + " doesn't");
             if (wait > first && !(samePathFrom(o, s, t, first, wait))) fail("held too late", what + ": " + std::to_string(first) + " was enough");
+        }
+        // Nathan's interview, Dec 23 (the questions are in brackets). "Straight through" is getting past
+        // everything without another click.
+        //  - What gets straight through goes as played (2; checked above).
+        //  - Else, if a wait within the Buffer Window gets straight through a gap at most 60 ticks away,
+        //    the input waits for that, also if letting go in time could save it (1, 4, 4b, 7).
+        //  - A gap further away is worth 4 ticks at most, if the input can still be fixed (4).
+        //  - A fix only counts if every click and let-go in it lasts 8 ticks or more. An input without one
+        //    waits for a tick that has one (3).
+        static constexpr int kGapNear = 60, kGapEdge = 4, kFarWait = 4;
+        void waveRules(Oracle& o, State const& s, int t, bool down, int wait, std::string const& what, bool slow) {
+            int crash = o.alone(s, t, 0, down, Oracle::kSafe);
+            if (crash >= Oracle::kSafe) return;
+            auto through = [&](int d) { return o.alone(s, t, d, down, d + Oracle::kSafe) >= d + Oracle::kSafe; };
+            int first = -1; for (int d = 1; d <= window && first < 0; ++d) if (through(d)) first = d;
+            ++st.checks;
+            if (crash <= kGapNear - kGapEdge) {
+                if (first > 0) {
+                    if (through(wait)) return;
+                    if (slow) { ++st.late; return; }
+                    return fail("not straight through", what + ": crashes in " + std::to_string(crash) + ", " + std::to_string(first) + " ticks later gets straight through");
+                }
+                if (o.fixable(s, t, wait, down) != Can::No && (wait == 0 ? o.savable(s, t, 0, down) != Can::Yes || o.fixable(s, t, 0, down) == Can::Yes : true)) return;
+                for (int d = 1; d <= window; ++d) if (o.fixable(s, t, d, down) == Can::Yes) {
+                    if (slow) { ++st.late; return; }
+                    return fail("counts on a micro click", what + ": only clicks shorter than 8 ticks save you, " + std::to_string(d) + " ticks later you don't need them");
+                }
+            } else if (crash > kGapNear + kGapEdge && wait > kFarWait && first > 0 && o.fixable(s, t, 0, down) == Can::Yes)
+                fail("waits for a far gap", what + ": the gap is " + std::to_string(crash) + " ticks away and you can still fix it");
         }
         // Does a press d ticks from now change anything in the next 30 ticks?
         bool nothing(Oracle& o, State const& s, int t, int d) {
