@@ -296,8 +296,10 @@ inline void addTests() {
     for (int release = 0; release < 2; ++release) add(std::string("respawn: a waiting press ") + (release ? "you already let go of" : "you still hold"), [=](CaseResult& st) {
         Level l = begin("respawn", Mode::Cube); for (float x : {260.f, 290.f, 320.f}) l.objs.push_back(onGround(l, x));
         testgame::settings = {{"enabled", 1}, {"debug-graph", 0}, {"buffer-window", 16}, {"verbose-log", 0}};
+        // The jump that clears all three starts on tick 166: with a window of 16, a press on 151 to
+        // 165 has to wait for it. (Until Dec 23 this pressed on 100 to 149, where no tick helps.)
         int waiting = 0;
-        for (int t = 100; t < 150; ++t) {
+        for (int t = 140; t < 170; ++t) {
             World w(l, true); w.g->resetLevel(); g_resetTick = g_tick - 100;
             for (int i = 0; i < t && !w.dead(); ++i) w.tick();
             w.tick({{t, true}});
@@ -313,7 +315,7 @@ inline void addTests() {
             if (w.dead()) { ++st.failed; st.why.push_back("dead at the start of the new attempt"); }
             w.g->onQuit();
         }
-        ++st.checks; if (!waiting) { ++st.failed; st.why.push_back("no press was held back, so this tests nothing"); }
+        ++st.checks; if (waiting < 15) { ++st.failed; st.why.push_back("only " + std::to_string(waiting) + " presses were held back, 15 have to wait"); }
     });
     add("respawn: leaving the level in the middle of everything", [](CaseResult& st) {
         for (auto m : kModes) for (int t = 20; t < 100; t += 9) {
