@@ -46,7 +46,7 @@ namespace test {
     inline std::map<std::string, long long> g_set; // -set
     inline std::map<std::string, long long> defaults(int window, bool on = true) {
         std::map<std::string, long long> s{{"enabled", on}, {"debug-graph", 0}, {"buffer-window", window}, {"verbose-log", 0}, {"wave-spam", 0}, {"ship-straight-fly", 0},
-            {"wave-click-limit", 8}, {"limit-all-modes", 0}, {"hold-through", 1}, {"far-gap", 60}, {"spam-first-click", 1}, {"remember-clicks", 1}, {"wave-wait", 8}, {"shift-fast-spam", 0},
+            {"wave-click-limit", 8}, {"limit-all-modes", 0}, {"hold-through", 1}, {"far-gap", 60}, {"spam-first-click", 1}, {"remember-clicks", 1}, {"wave-wait", 8}, {"wave-let-go", 0}, {"shift-fast-spam", 0},
             {"unsure-delay", 2}, {"find-cases", 1}};
         for (auto& [k, v] : g_set) s[k] = v;
         return s;
@@ -400,6 +400,7 @@ namespace test {
 #include "real.hpp"
 #include "realmodes.hpp"
 #include "takeover.hpp"
+#include "letgo.hpp"
 }
 
 int main(int argc, char** argv) {
@@ -417,6 +418,7 @@ int main(int argc, char** argv) {
     }
     addTests();
     addTakeovers();
+    letgo::addAll();
     int pass = 0, failed = 0, n = 0; long long checks = 0, decided = 0, held = 0, late = 0, orb = 0;
     std::map<std::string, std::pair<int, int>> groups;
     for (auto& t : g_tests) {
