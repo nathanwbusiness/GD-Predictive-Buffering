@@ -5,7 +5,7 @@
 	},
 	"id": "nathan.predictive-input-buffer",
 	"name": "Predictive Input Buffering",
-	"version": "v2.7.7",
+	"version": "v2.7.8",
 	"developer": "Nathan",
 	"description": "You stay in control: the mod only steps in when an input would get you killed or was clearly early.",
 	"tags": [
@@ -45,6 +45,12 @@
 			"type": "bool",
 			"name": "Wave Spam",
 			"description": "While you spam in wave, the mod <cr>clicks for you</c> when your own clicks would crash. Everything that would survive goes through exactly as you click it. Only at the last moment, when waiting longer would kill you, it presses or lets go for you, and your next click gives the button back. It stops when you stop spamming.",
+			"default": false
+		},
+		"wave-let-go": {
+			"type": "bool",
+			"name": "Let Go for You",
+			"description": "Wave: when you hold and that would crash, the mod <cr>lets go for you</c> on the last tick that still gets you away. It then stays let go until you press again.",
 			"default": false
 		},
 		"ship-straight-fly": {

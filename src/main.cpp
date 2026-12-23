@@ -27,7 +27,9 @@
 // Letting go of a dash orb waits until that doesn't drop you into a crash.
 //
 // The mod never presses or releases for you (v2.1.17 removed the rescue
-// release at Nathan's request): it only moves an input you made, later.
+// release at Nathan's request): it only moves an input you made, later. The
+// settings Wave Spam, Ship Straight Fly and Let Go for You, all off by
+// default, are the exceptions Nathan asked for.
 //
 // Hooks (GD 2.2091, Geode 6.1.0):
 //   GJBaseGameLayer::handleButton          your jump input
@@ -126,6 +128,7 @@ namespace {
         bool cubeRule = false;   // the pending input uses the cube rule
         bool rescued = false;    // the mod let go for you while you still hold
         int holdOkUntil = 0;     // rescue check: holding is known safe until this tick
+        int holdSerial = -1;     // ... as long as the button hasn't changed since
         bool changedThisTick = false;
     };
 
@@ -395,6 +398,11 @@ namespace {
     };
     AutoSpam g_spam;
 
+    // Let Go for You (off by default, Nathan): you hold in wave and that would
+    // crash. The mod lets go on the last tick that still gets you away.
+    constexpr int kLetGoLook = 16;    // it looks this many ticks ahead for a crash
+    constexpr int kLetGoLasts = 24;   // letting go must last this long to be a way out; if nothing does, what lasts longest
+
     // ---- situations worth asking about ------------------------------------------
     // Nathan's interview: the log should always look for cases the rules
     // don't settle, so they can become new questions. One line each, with
@@ -415,8 +423,8 @@ namespace {
 
     // At the start of a level, and again when you changed something.
     void logSettings(bool always) {
-        std::string const now = fmt::format("PIB settings: mod {}, buffer window {}, wave spam {}, straight fly {}, shortest wave click {}{}, holding on wins {}, far gap {}, first spam click {}, remembers clicks {}, shift fast spam {}, unsure delay {}, longest wave wait {}",
-            enabled() ? "on" : "off", windowTicks(), setting<bool>("wave-spam") ? "on" : "off", setting<bool>("ship-straight-fly") ? "on" : "off", waveClickLimit(), setting<bool>("limit-all-modes") ? " (every mode)" : "", setting<bool>("hold-through") ? "on" : "off",
+        std::string const now = fmt::format("PIB settings: mod {}, buffer window {}, wave spam {}, straight fly {}, let go for you {}, shortest wave click {}{}, holding on wins {}, far gap {}, first spam click {}, remembers clicks {}, shift fast spam {}, unsure delay {}, longest wave wait {}",
+            enabled() ? "on" : "off", windowTicks(), setting<bool>("wave-spam") ? "on" : "off", setting<bool>("ship-straight-fly") ? "on" : "off", setting<bool>("wave-let-go") ? "on" : "off", waveClickLimit(), setting<bool>("limit-all-modes") ? " (every mode)" : "", setting<bool>("hold-through") ? "on" : "off",
                 farGap(), setting<bool>("spam-first-click") ? "on" : "off", setting<bool>("remember-clicks") ? "on" : "off", setting<bool>("shift-fast-spam") ? "on" : "off", unsureDelay(), mostWait());
         if (std::exchange(g_settingsLine, now) != now || always) plog::info("{}", now);
     }
@@ -433,6 +441,7 @@ namespace {
         }
     }
 
+    bool isCube(PlayerObject* p) { return !p->m_isShip && !p->m_isDart && !p->m_isRobot && !p->m_isBall && !p->m_isBird && !p->m_isSpider && !p->m_isSwing; }
     bool cubeLike(PlayerObject* p) { return !p->m_isShip && !p->m_isDart && !p->m_isRobot; }
 
     // How far ahead counts as "you survive". Wave needs constant corrections,
@@ -1019,12 +1028,9 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             if (down != b.gdHeld) setGame(down, idx);
             return;
         }
+        bool const caughtUp = std::exchange(b.rescued, false) && !down; // the mod had let go for you, now you did
         if (idx == 0 && takeoverInput(p)) return;
-        if (b.rescued) {
-            // The mod already let go for you; your own release just catches up.
-            if (!down) b.rescued = false;
-            return;
-        }
+        if (caughtUp) return;
         if (b.pending) {
             if (b.target == down) return; // already on its way
             if (b.target && !down) {
@@ -1046,6 +1052,38 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         if (down == b.gdHeld) return;
         if (b.changedThisTick) return; // decided next tick, so a press lasts at least one tick
         decide(idx, p, down);
+    }
+
+    // ---- Let Go for You ---------------------------------------------------------
+    // Once a tick while you hold in wave. True if the mod let go. It stays let
+    // go until you press again.
+    bool letGoTick(int idx, PlayerObject* p) {
+        auto& b = g_buf[idx];
+        if (!b.realHeld || !b.gdHeld || !p->m_isDart || p->m_isDashing || !setting<bool>("wave-let-go")) return false;
+        if (b.holdSerial == g_inputSerial && g_tick < b.holdOkUntil) return false;
+        b.holdSerial = g_inputSerial;
+        b.holdOkUntil = g_tick + 1;
+        if (!takeoverClock()) return false;
+        struct End { ~End() { takeoverClockEnd(); } } end;
+        look::Engine e(this, p, true, kLetGoLook, kLetGoLasts);
+        if (!e.ok) return false;
+        if (e.baseDeath > kLetGoLook) { b.holdOkUntil = g_tick + kLetGoLook / 2; return false; }
+        int const crash = e.baseDeath;
+        int best = -1, lasts = crash;
+        for (int d = crash; d >= 0; --d) {
+            int const r = e.room(d, false);
+            if (r < 0) break; // out of time
+            if (r == kSurvived || r >= kLetGoLasts) { best = d; break; }
+            if (d + r > lasts) { lasts = d + r; best = d; }
+        }
+        if (best < 0) return false; // letting go doesn't help
+        if (best > 0) { b.holdOkUntil = g_tick + std::max(1, best / 2); return false; }
+        note(fmt::format("wave: the mod lets go for you, holding on would crash in {} ticks", crash));
+        setGame(false, idx);
+        b.changedThisTick = true;
+        b.rescued = true;
+        ++g_tally.rescues;
+        return true;
     }
 
     // ---- Wave Spam and Straight Fly --------------------------------------------
@@ -2375,7 +2413,12 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 else { --b.left; if (--b.wait <= 0) send(idx, b.target); }
                 continue;
             }
-            if (b.rescued) continue; // never presses for you
+            if (b.rescued) {
+                // Out of the wave, still held: ship and cube go on with it.
+                if (!p->m_isDart && b.realHeld && (p->m_isShip || isCube(p))) { b.rescued = false; setGame(true, idx); }
+                continue;
+            }
+            if (letGoTick(idx, p)) continue;
             // e.g. you let go while a tapped press waited: time the release now
             if (b.realHeld != b.gdHeld) { decide(idx, p, b.realHeld); continue; }
         }

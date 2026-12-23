@@ -1,3 +1,7 @@
+# v2.7.8
+- **New setting: Let Go for You** (off by default). When you hold in wave and that would crash, the mod lets go for you on the last tick that still gets you away. It then stays let go until you press again.
+- The log now says whether the mod was on.
+
 # v2.7.7
 - **Wave clicks wait less.** Long waits spoiled good clicks more often than they saved early ones. A wave input now waits at most 8 ticks, and longer only when your next click would have little room, when it takes you into a portal, or when your earlier tries say so. **Longest Wave Wait** changes those 8 ticks; set it as high as the Buffer Window for no extra limit.
 - **Remember Your Clicks.** The mod remembers where you clicked in earlier tries of a level, up to the point you got past. That tells it whether a click is early or just right. It never copies a click. If you crash after going by an old click, it forgets that one. You can turn it off.

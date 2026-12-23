@@ -24,11 +24,12 @@ Presses work like cube. A release waits only if letting go now would kill you, a
 ## Dash orbs
 Letting go of a dash waits if it would drop you into a crash right now. A press onto a dash orb works like cube.
 
-The mod never presses or lets go for you, unless you turn on Wave Spam or Ship Straight Fly (both off by default). Otherwise it only moves an input you made, and only later.
+The mod never presses or lets go for you, unless you turn on Let Go for You, Wave Spam or Ship Straight Fly (all off by default). Otherwise it only moves an input you made, and only later.
 
 ## Settings
 - **Enabled**, and **Toggle Hotkey** (F8) to switch it on or off during a level.
 - **Buffer Window**: how far an input may be moved, in physics ticks (240 per second, the same on every PC). The time it covers is shown under the name. Default 16 ticks (about 67 ms), up to 120 ticks (half a second).
+- **Let Go for You** (off by default): when you hold in wave and that would crash, the mod lets go on the last tick that still gets you away. Press again to go on.
 - **Wave Spam** and **Ship Straight Fly** (off by default): while you spam in wave, or tap to keep the ship level, the mod takes over at the last moment when your own clicks would crash. It hands back on your next click and stops when you stop.
 - **Longest Wave Wait** (8 ticks): how long a wave click or release waits at most. Higher saves very early clicks for one long hold, but spoils good clicks more often.
 - **Shift Fast Spam** (off by default) and **Unsure Delay**.
