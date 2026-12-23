@@ -528,7 +528,9 @@ namespace {
     constexpr int kWaveMostHold = 24;  // rule 1 never moves an input further than this (0.1 s)
     constexpr int kWaveCheck = 120;   // before a wave input waits: ticks looked ahead for a dead end it would lead into
     constexpr int kWaveLook = 78;      // ticks looked ahead; lasting that long counts as getting through
-    constexpr int kNextSoonest = 6;    // your next click can't come sooner than this
+    constexpr int kNextSoonest = 13;   // a next click sooner than this (54 ms) isn't counted on (it was 6 up to v2.4.1)
+    constexpr int kPastFirst = 2;      // ticks to wait past the first one that gets through, for space on both sides
+    constexpr int kTinyWait = 3, kTinyNear = 40, kTinyGain = 5; // a wait this short is worth it for this much more room, if you crash this soon
     constexpr int kNextNeed = 20;      // a next click works if you live this long after it
     constexpr int kNextEnough = 10;    // this many ticks that work are plenty for a person
     constexpr int kNextGain = 3;       // a move must win at least this many
@@ -1165,6 +1167,18 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         };
         auto const edgeText = fmt::format("it runs into an edge in {} ticks, from then on it gets past it", room0);
 
+        // The first tick that gets past something only just gets past it. A
+        // little later leaves space on both sides, as long as the ticks after
+        // it are as good (Nathan, v2.5.0).
+        auto centered = [&](int d) {
+            int wide = 0;
+            while (wide < 2 * kPastFirst && d + wide + 1 <= W) {
+                int c = room(d + wide + 1);
+                if (c < 0 || c < room(d) || count(d + wide + 1) < count(d)) break;
+                ++wide;
+            }
+            return d + wide / 2;
+        };
         // 1. Hardly any next click would save you: wait for the first tick
         //    that leaves enough of them, or the one that leaves the most.
         if (c0 < kNextEnough) {
@@ -1173,7 +1187,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             // click a few more ticks to land on, all of them dead ends, and
             // the way through is an edge 10 ticks later.
             int const d = edge(W, kEdgeGain, kEdgeRoom);
-            if (d > 0) return done(onward(d), WaveEdge, edgeText);
+            if (d > 0) return done(centered(onward(d)), WaveEdge, edgeText);
             int best = 0;
             for (int d = 1; d <= W; ++d) {
                 int c = count(d);
@@ -1189,7 +1203,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             // further out, only a tick that gets through on its own counts.
             for (int d = W + 1; d <= std::min(window, e.baseEnd) && !sim::overBudget(); ++d)
                 if (room(d) == kSurvived)
-                    return done(d, WaveOneGo, fmt::format("one {} from then on gets through, now you'd crash in {} ticks", what, room0));
+                    return done(centered(d), WaveOneGo, fmt::format("one {} from then on gets through, now you'd crash in {} ticks", what, room0));
         }
 
         // 2. A bit early for a gap: a few ticks later the input gets past an
@@ -1210,14 +1224,20 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             // A bit further is fine too if that tick gets all the way through,
             // like the way into a gravity portal 10 ticks on (v2.4.1).
             for (int t = most + 1; d < 0 && t <= std::min(kEdgeHoldThrough, W) && room(t) >= 0; ++t)
-                if (room(t) == kSurvived && count(t) >= c0) return done(t, WaveEdge, edgeText);
-            if (d > 0 && count(d) >= c0) return done(onward(d), WaveEdge, edgeText);
+                if (room(t) == kSurvived && count(t) >= c0) return done(centered(t), WaveEdge, edgeText);
+            if (d > 0 && count(d) >= c0) return done(centered(onward(d)), WaveEdge, edgeText);
         }
+        // A tick or three is hardly a wait, so a smaller gain is enough. Along
+        // a flat wall the room creeps by less than this per tick.
+        if (room0 <= kTinyNear)
+            for (int d = 1; d <= std::min(kTinyWait, W) && room(d) >= 0; ++d)
+                if (room(d) >= room(d - 1) + kTinyGain && room(d) >= room0 + kTinyGain && count(d) >= c0)
+                    return done(centered(d), WaveEdge, fmt::format("a tiny wait, {} ticks until you'd crash instead of {}", room(d), room0));
         // Further off than that: only a few ticks, and only if they turn the
         // crash into getting through (just missing a gravity portal, say).
         if (room0 > kEdgeNear && (usual == 0 || room0 < usual + spare))
             for (int d = 1; d <= std::min(kEdgeOnward, W) && room(d) >= 0; ++d)
-                if (room(d) == kSurvived && room(d - 1) < e.horizon - kEdgeJump && count(d) >= c0) return done(d, WaveEdge, edgeText);
+                if (room(d) == kSurvived && room(d - 1) < e.horizon - kEdgeJump && count(d) >= c0) return done(centered(d), WaveEdge, edgeText);
         return done(0, WaveSent, fmt::format("your next click has {}{} ticks to work with (crash in {} without one)",
             c0, c0 >= kNextEnough ? "+" : "", room0));
     }

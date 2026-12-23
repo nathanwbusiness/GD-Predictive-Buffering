@@ -1142,8 +1142,13 @@ namespace look {
         Engine(Engine const&) = delete;
         Engine& operator=(Engine const&) = delete;
 
+        // Your next click can't come sooner than this after your last one, so
+        // a way out that needs it doesn't count (Nathan, v2.5.0: don't
+        // assume a micro click to realign). It was 1.
+        static constexpr int kClickGap = 4;
+
         uint64_t memoKey(uint64_t k, int last, int u) {
-            int cooldown = std::max(0, last + 1 - u);
+            int cooldown = std::max(0, last + kClickGap - u);
             return k ^ (static_cast<uint64_t>(cooldown) * 0x9e3779b97f4a7c15ull);
         }
 
@@ -1285,11 +1290,11 @@ namespace look {
                 auto& cands = lentCands.v;
                 auto add = [&](int k, int act) {
                     if (k < t0 || k >= stop) return;
-                    if (act == 2 && k - 1 <= last) return;
+                    if (act == 2 && k <= last + kClickGap) return;
                     for (auto& c : cands) if (c.k == k && c.act == act) return;
                     cands.push_back({k, act, 0});
                 };
-                int lo = last + 1;
+                int lo = last + kClickGap;
                 // Wave gaps often need one exact tick: try every tick in the
                 // last stretch before the crash, closest first, then spaced out.
                 if (cur.mode == fast::Dart) {
@@ -1305,7 +1310,7 @@ namespace look {
                 // worth trying all through the jump, however far the crash.
                 if (held && (cur.mode == fast::Robot)) for (int off : kRobotJump) add(lo + off, 0);
                 if (every > 0) for (int k = lo + every; k < s; k += every) add(k, held ? 0 : 1);
-                for (int k : orbCandidates(orbs, last, stop)) {
+                for (int k : orbCandidates(orbs, last + kClickGap - 1, stop)) {
                     bool heldThen = levels[level][k - t0].l.held;
                     add(k, heldThen ? 2 : 1);
                 }
