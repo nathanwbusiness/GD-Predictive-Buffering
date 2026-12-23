@@ -46,7 +46,7 @@ namespace test {
     inline std::map<std::string, long long> g_set; // -set
     inline std::map<std::string, long long> defaults(int window, bool on = true) {
         std::map<std::string, long long> s{{"enabled", on}, {"debug-graph", 0}, {"buffer-window", window}, {"verbose-log", 0}, {"wave-spam", 0}, {"ship-straight-fly", 0},
-            {"wave-click-limit", 8}, {"limit-all-modes", 0}, {"hold-through", 1}, {"far-gap", 60}, {"spam-first-click", 1}, {"shift-fast-spam", 0},
+            {"wave-click-limit", 8}, {"limit-all-modes", 0}, {"hold-through", 1}, {"far-gap", 60}, {"spam-first-click", 1}, {"remember-clicks", 1}, {"shift-fast-spam", 0},
             {"unsure-delay", 2}, {"find-cases", 1}};
         for (auto& [k, v] : g_set) s[k] = v;
         return s;
@@ -60,6 +60,7 @@ namespace test {
         Level const& l; int window; CaseResult& st;
         std::string where;
         std::map<std::string, long long> with;        // settings that aren't at their default
+        bool remember = false;                       // the mod still knows the last flight, as in a second try
         Tester(Level const& l, int window, CaseResult& st) : l(l), window(window), st(st) {}
 
         void fail(std::string const& kind, std::string const& text) {
@@ -70,6 +71,7 @@ namespace test {
 
         // Plays the clicks with the mod, next to a plain game that gets what the mod sent.
         Run play(std::vector<Click> const& clicks, int ticks, bool on = true, int settled = 100) {
+            if (!remember) forget();
             testgame::settings = defaults(window, on);
             for (auto& [k, v] : with) testgame::settings[k] = v;
             where.clear();
