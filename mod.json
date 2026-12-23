@@ -5,7 +5,7 @@
 	},
 	"id": "nathan.predictive-input-buffer",
 	"name": "Predictive Input Buffering",
-	"version": "v2.7.6",
+	"version": "v2.7.7",
 	"developer": "Nathan",
 	"description": "You stay in control: the mod only steps in when an input would get you killed or was clearly early.",
 	"tags": [
@@ -41,10 +41,6 @@
 				"input": true
 			}
 		},
-		"experimental-title": {
-			"type": "title",
-			"name": "Experimental Settings"
-		},
 		"wave-spam": {
 			"type": "bool",
 			"name": "Wave Spam",
@@ -56,6 +52,36 @@
 			"name": "Ship Straight Fly",
 			"description": "While you tap to keep the ship at one height, the mod <cr>flies for you</c> when your own taps would crash. Taps that would survive go through exactly as you make them. Only at the last moment it takes the button and holds the ship level, and your next tap gives it back. It leaves climbing, diving and normal flying alone.",
 			"default": false
+		},
+		"shift-fast-spam": {
+			"type": "bool",
+			"name": "Shift Fast Spam",
+			"description": "Wave: in a fast, tight spam, delay most of your clicks by a few ticks when that gives you more room. You will feel it. Off: your rhythm is mostly left alone.",
+			"default": false
+		},
+		"unsure-delay": {
+			"type": "int",
+			"name": "Unsure Delay",
+			"description": "When the look-ahead runs out of time, the mod may still delay your input by up to this many ticks if that looks clearly better. 0: your timing always wins then.",
+			"default": 2,
+			"min": 0,
+			"max": 8
+		},
+		"debug-graph": {
+			"type": "bool",
+			"name": "Debug Graph",
+			"description": "While you play, draw one dot per tick of the buffer window along your upcoming path. Each dot is a click on that tick: <cg>green</c> if you hold from there and live, orange if you live only with more clicks after it, <cr>red</c> if you die whatever you do, <cy>yellow</c> if the click changes nothing, grey if the look-ahead can't tell. The <cl>white ring</c> is where the mod would send a click you make now. The bottom-left corner says why the mod last held or sent an input, and the Geode log gets the details. Costs some FPS.",
+			"default": false
+		},
+		"verbose-log": {
+			"type": "bool",
+			"name": "Verbose Log",
+			"description": "For debugging: write a detailed line to the Geode log for every wave input (where you were, how long you would last from each tick, how many ticks your next click could use, and the decision), plus how you died. Leave it off when you are not collecting logs.",
+			"default": false
+		},
+		"dont-touch-title": {
+			"type": "title",
+			"name": "Don't Touch"
 		},
 		"wave-click-limit": {
 			"type": "int",
@@ -91,37 +117,11 @@
 			"description": "Wave: where only a spam gets through, delay an early first click to the first tick a steady spam can start on.",
 			"default": true
 		},
-		"shift-fast-spam": {
-			"type": "bool",
-			"name": "Shift Fast Spam",
-			"description": "Wave: in a fast, tight spam, delay most of your clicks by a few ticks when that gives you more room. You will feel it. Off: your rhythm is mostly left alone.",
-			"default": false
-		},
-		"unsure-delay": {
-			"type": "int",
-			"name": "Unsure Delay",
-			"description": "When the look-ahead runs out of time, the mod may still delay your input by up to this many ticks if that looks clearly better. 0: your timing always wins then.",
-			"default": 2,
-			"min": 0,
-			"max": 8
-		},
 		"find-cases": {
 			"type": "bool",
 			"name": "Log New Cases",
 			"description": "Write a short line to the Geode log when something comes up that the mod's rules don't settle, and how it ended. These become new questions about what the mod should do.",
 			"default": true
-		},
-		"debug-graph": {
-			"type": "bool",
-			"name": "Debug Graph",
-			"description": "While you play, draw one dot per tick of the buffer window along your upcoming path. Each dot is a click on that tick: <cg>green</c> if you hold from there and live, orange if you live only with more clicks after it, <cr>red</c> if you die whatever you do, <cy>yellow</c> if the click changes nothing, grey if the look-ahead can't tell. The <cl>white ring</c> is where the mod would send a click you make now. The bottom-left corner says why the mod last held or sent an input, and the Geode log gets the details. Costs some FPS.",
-			"default": false
-		},
-		"verbose-log": {
-			"type": "bool",
-			"name": "Verbose Log",
-			"description": "For debugging: write a detailed line to the Geode log for every wave input (where you were, how long you would last from each tick, how many ticks your next click could use, and the decision), plus how you died. Leave it off when you are not collecting logs.",
-			"default": false
 		}
 	}
 }

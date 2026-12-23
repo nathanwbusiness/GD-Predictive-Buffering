@@ -207,6 +207,7 @@ namespace {
     bool g_inOurCmd = false;   // inside the mod's part of processCommands
     std::string g_curUpd;      // player updates during the current tick
     GJBaseGameLayer* g_settingsLogged = nullptr;
+    std::string g_settingsLine;
     long long g_frameUsedUs = 0; // re-check look-ahead spent this frame
     long long g_takeoverUs = 0;  // spent by Wave Spam and Straight Fly lately, see kSpamTickUs
     std::string g_lastWhy;       // debug: the last decision
@@ -221,8 +222,13 @@ namespace {
         // The last input is the first one in a while.
         bool fresh() const { return t.size() < 2 || t.back() - t[t.size() - 2] > kFresh; }
         static constexpr int kFresh = 30;
-        void add(int tick) {
+        void add(int tick, float x = -1.f, bool down = false) {
             if (!t.empty() && tick < t.back()) t.clear();
+            if (x >= 0) {
+                int const g = t.empty() ? INT_MAX : tick - t.back();
+                if (!now.empty() && g <= kSlowest) now.back().gap = g;
+                now.push_back({x, down, 0});
+            }
             t.push_back(tick);
             if (t.size() > 5) t.erase(t.begin());
         }
@@ -247,8 +253,49 @@ namespace {
             sum += t[n - 2] - t[n - 3];
             return std::max(1, sum / (cnt + 1));
         }
+        // The same for a spam, also a slow one, from its third click on: how
+        // long this input will last if you go on. 0 = that's no spam.
+        int beat() const {
+            auto const [mine, other] = lengths();
+            if (!steady(mine, other)) return 0;
+            return (mine + usualOr(other)) / 2;
+        }
+        // Two gaps in a row that make a spam: quick, and about the same.
+        static bool steady(int a, int b) { return a > 0 && b > 0 && std::max(a, b) <= kSlowest && std::max(a, b) * 3 <= std::min(a, b) * 4 + 3; }
+        int usualOr(int other) const { int const u = usual(); return u > 0 ? u : other; }
+        // Where you clicked in this try and in the ones before it, and how soon
+        // the next click came (0 = not soon). The first click of a spam looks
+        // just like an early click for one opening. But if you went on to spam
+        // here last time, you're about to do it again.
+        struct Place { float x; bool down; int gap; };
+        std::vector<Place> now, before;
+        void newTry() {
+            t.clear();
+            if (!now.empty() && now.back().gap == 0) now.pop_back(); // you crashed before the next one, maybe
+            if (now.empty()) return;
+            float const reached = now.back().x + kSamePlace;
+            for (auto const& p : before) if (p.x > reached) now.push_back(p);
+            before = std::exchange(now, {});
+            if (before.size() > kMostPlaces) before.erase(before.begin(), before.end() - kMostPlaces);
+        }
+        int earlier() const {
+            if (now.empty()) return 0;
+            float best = kSamePlace;
+            int gap = 0;
+            for (size_t i = 0; i + 1 < before.size(); ++i) {
+                float const off = std::abs(before[i].x - now.back().x);
+                if (before[i].down != now.back().down || off > best) continue;
+                best = off;
+                gap = steady(before[i].gap, before[i + 1].gap) ? before[i].gap : 0; // one quick click is no spam
+            }
+            return gap;
+        }
+        static constexpr float kSamePlace = 30.f;
+        static constexpr size_t kMostPlaces = 4000;
+        static constexpr int kSlowest = 30;
     };
     Clicks g_clicks;
+    std::string g_clicksLevel; // the level those places are in
 
     // ---- Wave Spam and Straight Fly (off by default) ----------------------------
     // The only places where the mod presses and lets go for you, and only to
@@ -335,8 +382,16 @@ namespace {
         g_moment = Moment{};
     }
 
+    // At the start of a level, and again when you changed something.
+    void logSettings(bool always) {
+        std::string const now = fmt::format("PIB settings: buffer window {}, wave spam {}, straight fly {}, shortest wave click {}{}, holding on wins {}, far gap {}, first spam click {}, shift fast spam {}, unsure delay {}",
+            windowTicks(), setting<bool>("wave-spam") ? "on" : "off", setting<bool>("ship-straight-fly") ? "on" : "off", waveClickLimit(), setting<bool>("limit-all-modes") ? " (every mode)" : "", setting<bool>("hold-through") ? "on" : "off",
+                farGap(), setting<bool>("spam-first-click") ? "on" : "off", setting<bool>("shift-fast-spam") ? "on" : "off", unsureDelay());
+        if (std::exchange(g_settingsLine, now) != now || always) plog::info("{}", now);
+    }
+
     void clearState() {
-        g_clicks.t.clear();
+        g_clicks.newTry();
         g_spam.stop();
         endMoment("the attempt ended");
         ++g_inputSerial; // the debug graph starts over
@@ -643,6 +698,8 @@ constexpr int kNextSoonest = 13;   // fast spam, Shift Fast Spam on: a next clic
     constexpr long long kNudgeUs = 1500; // extra time to look at the next ticks when unsure
     constexpr int kTinyWait = 5, kTinyNear = 60; // a wait this short is worth it for a little more room, if you crash this soon
     constexpr int kTinyJump = 4;       // the room must grow this much in one tick: along a flat wall it only creeps
+    constexpr int kBeatOff = 4;        // your next click must save you anywhere this close to your beat
+    constexpr int kBeatWait = 40;      // and waiting for that takes at most this many % of the beat
     constexpr int kSteadyGaps = 2, kSteadyLook = 72, kRhythmOff = 2; // this many rhythms must work for this long to count as a corridor to spam through
     constexpr int kNextNeed = 20;      // a next click works if you live this long after it
     constexpr int kNextEnough = 10;    // this many ticks that work are plenty for a person
@@ -1307,11 +1364,11 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
 
     void decideInner(int idx, PlayerObject* p, bool target) {
         if (target) {
-            g_clicks.add(g_tick);
+            g_clicks.add(g_tick, p->getPositionX(), true);
             if (p->m_isDart && !onDashOrb(p)) return decideWave(idx, p, true);
             return decideCube(idx, p);
         }
-        g_clicks.add(g_tick);
+        g_clicks.add(g_tick, p->getPositionX(), false);
         if (p->m_isDashing) return decideDashRelease(idx, p);
         if (p->m_isDart) return decideWave(idx, p, false);
         if (!releaseMatters(p)) return send(idx, false); // never holds longer than you here
@@ -1728,11 +1785,32 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             return d > 0 ? done(d, WaveUnsure, "the look-ahead ran out of time, but this tick looks clearly better")
                          : done(0, WaveUnsure, "the look-ahead ran out of time");
         }
-        int const W = std::min(window, e.baseEnd); // the Buffer Window is the only limit
         // A fast spam that gets through at your own rhythm, or a tick or two
         // off it, stays exactly as you click it.
         if (fast && !setting<bool>("shift-fast-spam") && ownRhythm(e, target)) return done(0, WaveSent, "your rhythm gets through");
+        // In a spam you always fly at something: your next click is what saves
+        // you. So "this crashes" means nothing there, and a click stays as you
+        // made it if the next one, about when you'd make it, does save you
+        // (Nathan, the spikes at 0.8% in Ashley Wave Trials 2: clicks 20 ticks
+        // apart got held for 8 to 19 ticks, and the spam fell apart).
+        // The first two clicks have no rhythm yet: there it goes by the last
+        // time you spammed here.
+        if (int const beat = g_clicks.beat() > 0 ? g_clicks.beat() : g_clicks.earlier(); beat > 0 && !(fast && setting<bool>("shift-fast-spam"))) {
+            // Would your next click save you, if this one is sent d ticks later
+            // and you go on as you were?
+            auto works = [&](int d) {
+                for (int off = -kBeatOff; off <= kBeatOff; ++off) {
+                    int const gap = beat + off - d;
+                    if (gap <= 1 || e.rhythm(d, target, gap, need, gap + need) <= 0) return false;
+                }
+                return true;
+            };
+            int const most = std::min({window, e.baseEnd, beat * kBeatWait / 100});
+            for (int d = 0; d <= most && !sim::overBudget(); ++d)
+                if (works(d)) return done(d, d ? WaveEdge : WaveSent, fmt::format("your next click, about {} ticks from now, saves you", beat));
+        }
 
+        int const W = std::min(window, e.baseEnd); // the Buffer Window is the only limit
         // The first tick that gets past something only just gets past it. One
         // more leaves space on both sides, if the two after it are as good.
         // Two more, or one after a long wait, cost more than they gave: your
@@ -2163,13 +2241,13 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         if (g_settingsLogged != this) {
             g_settingsLogged = this;
             fast::forget();
+            std::string const level = m_level ? std::string(m_level->m_levelName) : std::string();
+            if (std::exchange(g_clicksLevel, level) != level) g_clicks.before.clear();
             g_momentsSeen.clear();
             // v2.1.54: always stamps the version and the level, so a log says what produced it.
             plog::info("PIB version {}; level \"{}\"; debug graph {}, verbose log {}", Mod::get()->getVersion().toVString(),
                 m_level ? std::string(m_level->m_levelName) : std::string("?"), debugGraph() ? "on" : "off", verboseLog() ? "on" : "off");
-            plog::info("PIB settings: wave spam {}, straight fly {}, shortest wave click {}{}, holding on wins {}, far gap {}, first spam click {}, shift fast spam {}, unsure delay {}",
-                setting<bool>("wave-spam") ? "on" : "off", setting<bool>("ship-straight-fly") ? "on" : "off", waveClickLimit(), setting<bool>("limit-all-modes") ? " (every mode)" : "", setting<bool>("hold-through") ? "on" : "off",
-                farGap(), setting<bool>("spam-first-click") ? "on" : "off", setting<bool>("shift-fast-spam") ? "on" : "off", unsureDelay());
+            logSettings(true);
             plog::info("PIB setting: Click Between Steps {}, click on steps {}",
                 m_clickBetweenSteps ? "on" : "off", m_clickOnSteps ? "on" : "off");
         }
@@ -2715,6 +2793,7 @@ class $modify(PIBPlayLayer, PlayLayer) {
         if (g_doomUntil >= 0) { ++g_tally.doomedDied; g_doomUntil = -1; }
         flushTally(true);
         clearState();
+        if (g_settingsLogged == this) logSettings(false);
         g_decNote.clear(); g_decRooms.clear();
         PlayLayer::resetLevel();
         g_resetTick = g_tick;
