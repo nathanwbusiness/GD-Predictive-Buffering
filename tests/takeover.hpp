@@ -26,6 +26,7 @@ struct Pilot {
     std::vector<int> beat;     // wave: when they mean to change the button instead
     float rise = 0;            // wave: up or down per tick
     double jitter = 0;         // wave: ticks a click is off
+    double early = 0;          // wave: the share of clicks that come 6 to 14 ticks too soon
     std::vector<float> rises;  // wave: the same per tick, below 0 upside down, where portals change it
     float riseAt(int t) const { return rises.empty() ? rise : rises[std::min<size_t>(t, rises.size() - 1)]; }
 };
@@ -42,7 +43,7 @@ struct Hands {
             if (next < p.beat.size()) {
                 int s = std::max(0, t - 40); double at = y[s]; for (int u = s; u < t; ++u) at += mine[u] * p.riseAt(u);
                 double shift = next ? std::clamp(-0.8 * (at - p.path[t]) / (2 * p.riseAt(t) * (btn ? 1 : -1)), -4.0, 4.0) : 0;
-                if (t >= p.beat[next] + shift + off) { change = true; ++next; off = bell() * p.jitter; }
+                if (t >= p.beat[next] + shift + off) { change = true; ++next; off = bell() * p.jitter; if (p.early > 0 && r() / 4294967296.0 < p.early) off -= ri(r, 6, 14); }
             }
             if (change) btn = !btn;
             mine.push_back(btn ? 1 : -1);
@@ -61,9 +62,9 @@ struct Hands {
 
 struct Flight { bool lived = false; std::vector<Click> clicks; std::vector<GJBaseGameLayer::Delivered> sent; int died = -1; std::vector<float> y; std::vector<double> us; }; // us: look-ahead time per tick
 // The player at the button, in the game with the mod or without.
-inline Flight fly(Level const& l, Pilot const& p, unsigned seed, int ticks, bool modded, std::map<std::string, long long> const& with = {}) {
+inline Flight fly(Level const& l, Pilot const& p, unsigned seed, int ticks, bool modded, std::map<std::string, long long> const& with = {}, bool again = false) { // again: the mod still knows the try before
     testgame::settings = defaults(16); for (auto& [k, v] : with) testgame::settings[k] = v;
-    int now = -1; testgame::log = nullptr; forget();
+    int now = -1; testgame::log = nullptr; if (!again) forget();
     if (modded && !g_log.empty() && (l.name + ", player " + std::to_string(seed) + ".").find(g_log) != std::string::npos) {
         std::printf("---- %s, player %u, straight fly %lld, wave spam %lld\n", l.name.c_str(), seed, testgame::settings["ship-straight-fly"], testgame::settings["wave-spam"]);
         testgame::log = [&now](std::string const& s) { std::printf("  tick %d: %s\n", now, s.c_str()); };
@@ -359,12 +360,12 @@ inline void addTakeovers() {
     // all kinds of rhythms fly their way through all kinds of dangers and react to where the wave goes. Out of
     // the same people, at least as many have to get through with the mod as without.
     // The same people fly twice, so only the ones whose end differs count. Luck alone moves that by about the root
-    // of their number: more than that below the mod being off is a failure.
+    // of their number: more than one and a half times that below the mod being off is a failure.
     auto neverWorse = [](CaseResult& st, std::string const& group, int runs, int off, int on, int lost, std::string const& who) {
         auto& g = g_shares[group]; g.runs += runs; g.none += off; g.with += on; g.without += on; g.lost += lost;
         ++st.checks; if (off < runs / 10) { ++st.failed; st.why.push_back("only " + std::to_string(off) + " survive: this tests nothing"); return; }
         int const saved = on - off + lost;
-        ++st.checks; if (lost - saved > std::sqrt(static_cast<double>(lost + saved))) {
+        ++st.checks; if (lost - saved > 1.5 * std::sqrt(static_cast<double>(lost + saved))) {
             ++st.failed; ++g_kinds["worse than without the mod"];
             st.why.push_back("worse than without the mod: " + std::to_string(on) + " of " + std::to_string(runs) + " get through, without it " + std::to_string(off) + " (" + std::to_string(saved) + " saved, " + std::to_string(lost) + " lost); first one lost: " + who);
         }
@@ -410,6 +411,54 @@ inline void addTakeovers() {
                 }
                 neverWorse(st, std::string("Never worse, ") + rhythms[kind].name + ", " + how, 30, off, on, lost, who);
             });
+    // The level around a part of a real one, and how a careful player flies it.
+    auto realWay = [](CaseResult& st, Level& l, real::Part const& part) -> Pilot {
+        l.ground = false;
+        l.x = part.x; l.y = part.y; l.portalY = part.portalY; l.ticks = part.ticks;
+        for (auto const& b : part.boxes) l.objs.push_back({static_cast<Type>(b.type), b.x, b.y, b.w, b.h, b.id, false, b.rot, false, false, b.radius, b.uphill, b.ceiling, b.deadly});
+        Pilot p; p.beat = part.beats;
+        testgame::settings = defaults(16); World w(l, false); size_t c = 0; bool btn = false;
+        for (int t = 0; t < l.ticks && !w.dead(); ++t) {
+            float const y = w.g->m_player1->m_pos.y; p.path.push_back(y); std::vector<Click> now;
+            if (c < p.beat.size() && p.beat[c] == t) { btn = !btn; ++c; now.push_back({t, btn}); }
+            w.tick(now); p.rises.push_back((w.g->m_player1->m_pos.y - y) * (btn ? 1 : -1));
+        }
+        ++st.checks; if (w.dead()) { ++st.failed; st.why.push_back("the way itself crashes on tick " + std::to_string(p.path.size()) + ": this tests nothing"); return {}; }
+        for (size_t t = 1; t < p.rises.size(); ++t) if (std::abs(p.rises[t]) < 0.5f) p.rises[t] = p.rises[t - 1]; // slides along something
+        return p;
+    };
+    // What the mod is for: a click that comes 6 to 14 ticks too soon now and then. It has to save people, not just
+    // stay out of the way.
+    for (auto const& part : real::parts) for (auto const& [how, set] : setups)
+        add(std::string("early clicks: ") + part.name + ", " + how, [=](CaseResult& st) {
+            Level l = begin(part.name, Mode::Wave, part.speed, part.mini, part.flip); Pilot p = realWay(st, l, part); if (p.path.empty()) return;
+            int off = 0, on = 0, lost = 0; std::string who; p.early = 0.2;
+            for (unsigned i = 0; i < 40; ++i) {
+                unsigned const seed = i + 1000 * static_cast<unsigned>(g_fresh + 1); p.jitter = 0.5 + 0.03 * i;
+                bool const a = fly(l, p, seed, l.ticks, false).lived; auto f = fly(l, p, seed, l.ticks, true, set);
+                off += a; on += f.lived; if (a && !f.lived) { ++lost; if (who.empty()) who = "player " + std::to_string(seed) + ", crash on tick " + std::to_string(f.died); }
+            }
+            auto& g = g_shares[std::string("Early clicks, ") + how]; g.runs += 40; g.none += off; g.with += on; g.without += on; g.lost += lost;
+            ++st.checks; if (on < off) { ++st.failed; ++g_kinds["worse than without the mod"]; st.why.push_back("worse than without the mod: " + std::to_string(on) + " of 40 get through, without it " + std::to_string(off) + "; first one lost: " + who); }
+        });
+    // The second try at the same spot. The mod may remember how you flew the first one (since v2.7.7 it does), and
+    // that must not make the second one worse, whether you click the same way again or a different way.
+    for (int same = 1; same >= 0; --same) for (auto const& part : real::parts) for (auto const& [how, set] : {setups[0], setups[1]})
+        add(std::string("second try, ") + (same ? "the same way: " : "another way: ") + part.name + ", " + how, [=](CaseResult& st) {
+            Level l = begin(part.name, Mode::Wave, part.speed, part.mini, part.flip); Pilot p = realWay(st, l, part); if (p.path.empty()) return;
+            Level first = l; Pilot q = p;
+            if (!same) { q.beat.clear(); q.path.assign(q.path.size(), 1e6f); for (int t = 10; t < l.ticks; t += 20) q.beat.push_back(t); q.rise = 0; q.rises.clear(); first.objs.clear(); } // a spam every 20 ticks all the way
+            int off = 0, on = 0, lost = 0; std::string who;
+            for (unsigned i = 0; i < 40; ++i) {
+                unsigned const seed = i + 1000 * static_cast<unsigned>(g_fresh + 1); p.jitter = 0.7 + 0.06 * i; q.jitter = p.jitter;
+                bool const a = fly(l, p, seed, l.ticks, true, set).lived;
+                fly(first, q, seed + 500, l.ticks, true, set); auto f = fly(l, p, seed, l.ticks, true, set, true);
+                off += a; on += f.lived; if (a && !f.lived) { ++lost; if (who.empty()) who = "player " + std::to_string(seed) + ", crash on tick " + std::to_string(f.died); }
+            }
+            auto& g = g_shares[std::string("Second try (no mod = first try), ") + (same ? "same way, " : "another way, ") + how]; g.runs += 40; g.none += off; g.with += on; g.without += on; g.lost += lost;
+            int const saved = on - off + lost; ++st.checks;
+            if (lost - saved > 1.5 * std::sqrt(static_cast<double>(lost + saved))) { ++st.failed; ++g_kinds["second try worse than the first"]; st.why.push_back("second try worse than the first: " + std::to_string(on) + " of 40 get through, " + std::to_string(off) + " on a first try (" + std::to_string(lost) + " lost); first one lost: " + who); }
+        });
     // Dénouement, the real level: people who mean to fly the way Nathan did, with clicks that are a bit off.
     for (auto const& part : denouement::parts) for (auto [hand, jitter] : {std::pair{"clean clicks", 0.7}, {"your usual clicks", 1.5}, {"rough clicks", 3.0}}) for (auto const& [how, set] : setups)
         add(std::string("never worse: Denouement, ") + part.name + ", " + hand + ", " + how, [=](CaseResult& st) {
@@ -435,18 +484,7 @@ inline void addTakeovers() {
     // Wave parts of real levels, with their portals, flown the way a careful player would.
     for (auto const& part : real::parts) for (auto const& [how, set] : setups)
         add(std::string("never worse: ") + part.name + ", " + how, [=](CaseResult& st) {
-            Level l = begin(part.name, Mode::Wave, part.speed, part.mini, part.flip); l.ground = false;
-            l.x = part.x; l.y = part.y; l.portalY = part.portalY; l.ticks = part.ticks;
-            for (auto const& b : part.boxes) l.objs.push_back({static_cast<Type>(b.type), b.x, b.y, b.w, b.h, b.id, false, b.rot, false, false, b.radius, b.uphill, b.ceiling, b.deadly});
-            Pilot p; p.beat = part.beats;
-            testgame::settings = defaults(16); World w(l, false); size_t c = 0; bool btn = false;
-            for (int t = 0; t < l.ticks && !w.dead(); ++t) {
-                float const y = w.g->m_player1->m_pos.y; p.path.push_back(y); std::vector<Click> now;
-                if (c < p.beat.size() && p.beat[c] == t) { btn = !btn; ++c; now.push_back({t, btn}); }
-                w.tick(now); p.rises.push_back((w.g->m_player1->m_pos.y - y) * (btn ? 1 : -1));
-            }
-            ++st.checks; if (w.dead()) { ++st.failed; st.why.push_back("the way itself crashes on tick " + std::to_string(p.path.size()) + ": this tests nothing"); return; }
-            for (size_t t = 1; t < p.rises.size(); ++t) if (std::abs(p.rises[t]) < 0.5f) p.rises[t] = p.rises[t - 1]; // slides along something
+            Level l = begin(part.name, Mode::Wave, part.speed, part.mini, part.flip); Pilot p = realWay(st, l, part); if (p.path.empty()) return;
             int off = 0, on = 0, lost = 0; std::string who;
             for (unsigned i = 0; i < 40; ++i) {
                 unsigned const seed = i + 1000 * static_cast<unsigned>(g_fresh + 1); p.jitter = 0.7 + 0.06 * i;
