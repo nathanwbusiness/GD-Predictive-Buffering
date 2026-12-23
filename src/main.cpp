@@ -530,7 +530,9 @@ namespace {
     constexpr int kWaveLook = 78;      // ticks looked ahead; lasting that long counts as getting through
     constexpr int kNextSoonest = 13;   // a next click sooner than this (54 ms) isn't counted on (it was 6 up to v2.4.1)
     constexpr int kPastFirst = 2;      // ticks to wait past the first one that gets through, for space on both sides
-    constexpr int kTinyWait = 3, kTinyNear = 40, kTinyGain = 5; // a wait this short is worth it for this much more room, if you crash this soon
+    constexpr int kFastRhythm = 6;     // ... except in a fast spam: there it's your usual gap minus this
+    constexpr int kTinyWait = 5, kTinyNear = 60; // a wait this short is worth it for a little more room, if you crash this soon
+    constexpr int kTinyJump = 4;       // the room must grow this much in one tick: along a flat wall it only creeps
     constexpr int kNextNeed = 20;      // a next click works if you live this long after it
     constexpr int kNextEnough = 10;    // this many ticks that work are plenty for a person
     constexpr int kNextGain = 3;       // a move must win at least this many
@@ -1133,7 +1135,11 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             return v[d];
         };
         auto room = [&](int d) { return known(w.rooms, d, [&] { return e.room(d, target); }); };
-        auto count = [&](int d) { return known(w.counts, d, [&] { return e.nextClick(d, target, kNextSoonest, need, kNextEnough); }); };
+        // Nathan's clicks on Ashley Wave Trials 2 (Dec 22): 3% came within 13
+        // ticks of the last one, but in a spam faster than a click per 17
+        // ticks more than half did. There the next one really is coming.
+        int const soonest = usual > 0 ? std::clamp(usual - kFastRhythm, 6, kNextSoonest) : kNextSoonest;
+        auto count = [&](int d) { return known(w.counts, d, [&] { return e.nextClick(d, target, soonest, need, kNextEnough); }); };
         auto done = [&](int at, WaveCase t, std::string why) { w.at = at; w.kind = t; w.why = std::move(why); return w; };
 
         int const room0 = room(0);
@@ -1227,12 +1233,12 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 if (room(t) == kSurvived && count(t) >= c0) return done(centered(t), WaveEdge, edgeText);
             if (d > 0 && count(d) >= c0) return done(centered(onward(d)), WaveEdge, edgeText);
         }
-        // A tick or three is hardly a wait, so a smaller gain is enough. Along
-        // a flat wall the room creeps by less than this per tick.
+        // A few ticks are hardly a wait, so a smaller gain is enough: 5 ticks
+        // of room for one tick, 2 more for each further one (v2.5.0).
         if (room0 <= kTinyNear)
             for (int d = 1; d <= std::min(kTinyWait, W) && room(d) >= 0; ++d)
-                if (room(d) >= room(d - 1) + kTinyGain && room(d) >= room0 + kTinyGain && count(d) >= c0)
-                    return done(centered(d), WaveEdge, fmt::format("a tiny wait, {} ticks until you'd crash instead of {}", room(d), room0));
+                if (room(d) >= room(d - 1) + kTinyJump && room(d) >= room0 + 3 + 2 * d && count(d) >= c0)
+                    return done(centered(d), WaveEdge, fmt::format("a tiny wait, you'd crash in {} ticks instead of {}", room(d), room0));
         // Further off than that: only a few ticks, and only if they turn the
         // crash into getting through (just missing a gravity portal, say).
         if (room0 > kEdgeNear && (usual == 0 || room0 < usual + spare))

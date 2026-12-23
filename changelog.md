@@ -1,7 +1,7 @@
-# v2.5.0
-- The mod no longer counts on a micro click from you to realign. Wave: when it checks how much room your next click has, clicks sooner than 54 ms from now don't count (it was 25 ms). In the other modes, a way out only counts if its clicks are at least 17 ms apart (it was 4 ms).
+# v2.5.1
+- The mod no longer counts on a micro click from you to realign. Wave: when it checks how much room your next click has, clicks sooner than 54 ms from now don't count (it was 25 ms). In a fast spam that limit follows your rhythm, because there the next click really is coming. In the other modes, a way out only counts if its clicks are at least 17 ms apart (it was 4 ms).
 - Wave: an input that waits for a way through goes up to 2 ticks past the first tick that works, if the next ones are as good, so you don't skim the wall.
-- Wave: a wait of up to 3 ticks is now also used for a smaller gain in room.
+- Wave: a wait of up to 5 ticks is now also used for a smaller gain in room.
 
 # v2.4.1
 - Wave: when a crash is coming within 0.25 seconds, an input can now wait up to 12 ticks instead of 8 for a tick that gets all the way through, for example into a gravity portal.
