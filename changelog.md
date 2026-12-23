@@ -1,3 +1,6 @@
+# v2.3.4
+- Fixed: near a portal or spike that's turned at an angle, the look-ahead could pick a tick that is one or two off, so the wave let go just before a gravity portal instead of going into it. The game tests turned objects against your icon's own turned hitbox, and the hidden player's never turned.
+
 # v2.3.3
 - Wave: before an input waits, the look-ahead checks 0.5 seconds ahead whether waiting leads into a dead end, for example behind a portal. If it does and your own timing can still be saved, your timing wins.
 - Fixed: a click that was held to a tick where it changes nothing lost that tick if you let go while it waited, and was sent too late.

@@ -163,6 +163,15 @@ namespace sim {
     // snapshot load and never copied them from your player, so the hidden
     // player could dash forever, forget a slope, or start a tick with a
     // collision memory you don't have.
+    // The icon's turning (see endTick). The test game has none yet: it defines
+    // PIB_STUB_ROTATION once it does.
+#if !defined(PIB_OFFLINE) || defined(PIB_STUB_ROTATION)
+#define PIB_HAS_ROTATION 1
+#define PIB_TURN_FIELDS(X) \
+    X(m_lastPlayerPos) X(m_rotationSpeed) X(m_rotateSpeed) X(m_isRotating) X(m_isBallRotating) X(m_ballSpinning)
+#else
+#define PIB_TURN_FIELDS(X)
+#endif
 #define PIB_EXTRA_FIELDS(X) \
     X(m_jumpBuffered) X(m_stateRingJump) X(m_wasJumpBuffered) X(m_wasRobotJump) \
     X(m_stateJumpBuffered) X(m_statePreJump) X(m_touchedRing) X(m_touchedCustomRing) \
@@ -193,7 +202,8 @@ namespace sim {
     X(m_lastSlideLeft) X(m_slideSlopeAngle) X(m_lastRotation) X(m_platformerXVelocity) \
     X(m_holdingRight) X(m_holdingLeft) X(m_leftPressedFirst) X(m_platformXMove) \
     X(m_hasPlatformMomentum) X(m_platformMomentum) X(m_platformRideTime) \
-    X(m_isOutOfBounds) X(m_fallStartY) X(m_isAccelerating) X(m_accelerationOrSpeed) X(m_lastPortalPos) X(m_lastActivatedPortal)
+    X(m_isOutOfBounds) X(m_fallStartY) X(m_isAccelerating) X(m_accelerationOrSpeed) X(m_lastPortalPos) X(m_lastActivatedPortal) \
+    PIB_TURN_FIELDS(X)
 
     struct Extras {
 #define PIB_X_DECL(f) decltype(PlayerObject::f) f{};
@@ -237,6 +247,22 @@ namespace sim {
         p->m_lastCollisionLeft = -1;
         p->m_lastCollisionRight = -1;
         p->m_totalTime += stepDt / 60.0; // seconds; stepDt is in 1/60 s units
+    }
+
+    // What the game does to every player after each tick's collisions: it turns
+    // the icon. That isn't only looks: anything turned by an angle that isn't a
+    // multiple of 90 (portals, spikes, blocks) is tested against the player's
+    // own turned box. A wave box on its corner reaches 2 units further than a
+    // flat one, and the icon needs some 20 ticks to swing round after a click.
+    // v2.3.3 and earlier left the hidden player's box at the angle you had when
+    // you clicked, so at a turned gravity portal the tick it picked could be
+    // one or two off (Nathan, Ashley Wave Trials).
+    inline void endTick([[maybe_unused]] PlayerObject* p) {
+#ifdef PIB_HAS_ROTATION
+        p->m_lastRotation = p->getRotation();
+        p->updateRotation(stepDt);
+        p->m_lastPlayerPos = p->getPosition();
+#endif
     }
 
     // ---- the level's side of a portal ---------------------------------------
@@ -711,6 +737,7 @@ namespace look {
             { prof::Scope _u(prof::StepUpd); sim::player->update(sim::stepDt); }
             { prof::Scope _c(prof::StepCol); sim::owner->checkCollisions(sim::player, sim::stepDt, false); }
         }
+        if (!sim::died) sim::endTick(sim::player);
         // The game applies a speed portal at the start of the next tick,
         // before your input: the same as at the end of this one.
         if (sim::pendingSpeed > 0.f) {
