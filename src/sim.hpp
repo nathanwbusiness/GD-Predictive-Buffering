@@ -1688,6 +1688,33 @@ namespace look {
             return 0;
         }
 
+        // Wave: a way on found without a search. It keeps going until it
+        // crashes, turns `spare` ticks before that, and so on, from wall to
+        // wall: that follows a corridor however it climbs, drops or bends.
+        // 1 = that lasts `len` ticks, 0 = not, -1 = out of time.
+        int bounce(int d, bool target, int spare, int len) {
+            if (!has(d)) return 0;
+            load(levels[0][d]);
+            bool on = target;
+            int turned = d;                       // the tick of the last change
+            for (int u = d; u < d + len; ++u) {
+                if (sim::overBudget()) return -1;
+                save(snapAt(1, u - d));
+                St st = step(on, u);
+                if (st == St::Timeout) return -1;
+                if (st == St::Unknown || (st != St::Died && cur.mode != fast::Dart)) return 1;
+                if (st != St::Died) continue;
+                int const back = u - spare;
+                if (back < turned + kBounceLeast) return 0; // no room to turn
+                load(snapAt(1, back - d));
+                on = !on;
+                turned = back;
+                u = back - 1;
+            }
+            return 1;
+        }
+        static constexpr int kBounceLeast = 2;    // ticks between two changes
+
         // The same for one uneven rhythm: this input lasts `mine` ticks, the
         // next one `other`, and so on, as when a spam climbs or drops.
         int rhythm(int d, bool target, int mine, int other, int len) {

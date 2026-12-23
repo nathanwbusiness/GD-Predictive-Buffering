@@ -948,7 +948,9 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             size_t const n = a.mine.size();
             int const one = n < 3 ? a.gap : a.mine[n - 1] - a.mine[n - 2], two = n < 3 ? a.gap : a.mine[n - 2] - a.mine[n - 3];
             return e.rhythm(d, target, one, two, kSpamBeatLook) > 0 || e.rhythm(d, target, two, one, kSpamBeatLook) > 0
-                || e.beat(d, target, a.gap, a.gap, kSpamBeatLook) > 0 || e.savable(d, target) == Res::Yes;
+                || e.beat(d, target, a.gap, a.gap, kSpamBeatLook) > 0
+                || e.bounce(d, target, 2, kWaveCheck) > 0 || e.bounce(d, target, 1, kWaveCheck) > 0 || e.bounce(d, target, 4, kWaveCheck) > 0
+                || e.savable(d, target) == Res::Yes;
         }
         auto lasts = [&](int k) { // 0 = the height you fly at, then a step up, a step down, ...
             float const y = a.home + kFlyStep * static_cast<float>(k % 2 ? (k + 1) / 2 : -k / 2);
@@ -1123,7 +1125,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         int d = nearest(kSpamShift, [&](int t) { return e.beat(t, target, gap, gap, kSpamBeatLook) > 0; });
         if (d < 0) {
             e.waveGap = 2; // the mod does the clicking, so it can be quick
-            auto way = [&](int t) { return t >= first && t <= last && e.savable(t, target) == Res::Yes; };
+            auto way = [&](int t) { return t >= first && t <= last && wayOn(e, t); };
             d = nearest(kSpamReach, way);
             // Not right at the edge of what works, if there's room.
             if (d >= 0) {
