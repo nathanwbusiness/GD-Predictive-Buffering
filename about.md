@@ -30,6 +30,7 @@ The mod never presses or lets go for you, unless you turn on Wave Spam or Ship S
 - **Enabled**, and **Toggle Hotkey** (F8) to switch it on or off during a level.
 - **Buffer Window**: how far an input may be moved, in physics ticks (240 per second, the same on every PC). The time it covers is shown under the name. Default 16 ticks (about 67 ms), up to 120 ticks (half a second).
 - **Wave Spam** and **Ship Straight Fly** (off by default): while you spam in wave, or tap to keep the ship level, the mod takes over at the last moment when your own clicks would crash. It hands back on your next click and stops when you stop.
+- **Longest Wave Wait** (8 ticks): how long a wave click or release waits at most. Higher saves very early clicks for one long hold, but spoils good clicks more often.
 - **Shift Fast Spam** (off by default) and **Unsure Delay**.
 - **Debug Graph**: dots along your upcoming path, one per tick in the window. Green: hold from there and you live. Orange: you live only with more clicks. Red: dead whatever you do. Yellow: the click changes nothing. The white ring is where the mod would send a click you make now.
 - **Don't Touch**: the settled ones, closed at first. One of them is **Remember Your Clicks**: the mod uses where you clicked in earlier tries to tell an early click from a good one. It never copies a click.

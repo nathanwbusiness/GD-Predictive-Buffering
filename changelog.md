@@ -1,5 +1,5 @@
 # v2.7.7
-- **Wave clicks wait less.** Long waits spoiled good clicks more often than they saved early ones. A wave input now waits at most 8 ticks, and longer only when your next click would have little room, when it takes you into a portal, or when your earlier tries say so.
+- **Wave clicks wait less.** Long waits spoiled good clicks more often than they saved early ones. A wave input now waits at most 8 ticks, and longer only when your next click would have little room, when it takes you into a portal, or when your earlier tries say so. **Longest Wave Wait** changes those 8 ticks; set it as high as the Buffer Window for no extra limit.
 - **Remember Your Clicks.** The mod remembers where you clicked in earlier tries of a level, up to the point you got past. That tells it whether a click is early or just right. It never copies a click. If you crash after going by an old click, it forgets that one. You can turn it off.
 - **Spamming over spikes** (Ashley Wave Trials 2 at 0.8%): your rhythm is left alone much more often. While you spam fast, a click only waits if that makes the spam itself last longer.
 - **Don't Touch**: the settings that are settled moved into their own section, closed when you open the settings.

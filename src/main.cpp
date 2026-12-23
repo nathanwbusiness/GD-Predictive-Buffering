@@ -96,6 +96,7 @@ namespace {
     int settingInt(char const* key) { return static_cast<int>(setting<int64_t>(key)); }
     int waveClickLimit() { return std::max(1, settingInt("wave-click-limit")); } // shortest click counted on, in ticks
     int farGap() { return settingInt("far-gap"); }            // a crash this close may move an input by more than 4 ticks
+    int mostWait() { int const t = settingInt("wave-wait"); return t > 0 ? t : 8; } // a wave input waits no longer than this, unless your clicks from last time or the hold-through rule say so
     int unsureDelay() { return settingInt("unsure-delay"); }  // out of time: the mod's better tick wins if it's this close
 
     // The buffer window is set in physics ticks (GD's fixed 240 per second
@@ -414,9 +415,9 @@ namespace {
 
     // At the start of a level, and again when you changed something.
     void logSettings(bool always) {
-        std::string const now = fmt::format("PIB settings: buffer window {}, wave spam {}, straight fly {}, shortest wave click {}{}, holding on wins {}, far gap {}, first spam click {}, remembers clicks {}, shift fast spam {}, unsure delay {}",
+        std::string const now = fmt::format("PIB settings: buffer window {}, wave spam {}, straight fly {}, shortest wave click {}{}, holding on wins {}, far gap {}, first spam click {}, remembers clicks {}, shift fast spam {}, unsure delay {}, longest wave wait {}",
             windowTicks(), setting<bool>("wave-spam") ? "on" : "off", setting<bool>("ship-straight-fly") ? "on" : "off", waveClickLimit(), setting<bool>("limit-all-modes") ? " (every mode)" : "", setting<bool>("hold-through") ? "on" : "off",
-                farGap(), setting<bool>("spam-first-click") ? "on" : "off", setting<bool>("remember-clicks") ? "on" : "off", setting<bool>("shift-fast-spam") ? "on" : "off", unsureDelay());
+                farGap(), setting<bool>("spam-first-click") ? "on" : "off", setting<bool>("remember-clicks") ? "on" : "off", setting<bool>("shift-fast-spam") ? "on" : "off", unsureDelay(), mostWait());
         if (std::exchange(g_settingsLine, now) != now || always) plog::info("{}", now);
     }
 
@@ -733,7 +734,6 @@ constexpr int kNextSoonest = 13;   // fast spam, Shift Fast Spam on: a next clic
     constexpr int kTinyWait = 5, kTinyNear = 60; // a wait this short is worth it for a little more room, if you crash this soon
     constexpr int kTinyJump = 4;       // the room must grow this much in one tick: along a flat wall it only creeps
     constexpr int kSteadyGaps = 2, kSteadyLook = 72; // this many rhythms must work for this long to count as a corridor to spam through
-    constexpr int kMostWait = 8;       // a wave input waits no longer than this, unless your clicks from last time or the hold-through rule say so
     constexpr int kUnsureWait = 3;     // ... and this, where your clicks from last time say nothing clear
     constexpr int kNextLikely = 10;    // you hardly click again sooner than this after a click that isn't part of a fast spam
     // Going by where you clicked last time:
@@ -1843,7 +1843,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         int const full = window;
         // The Buffer Window is the limit, but a long wait spoils good clicks
         // more often than it saves early ones (Nathan's levels, Dec 23).
-        window = std::min(window, kMostWait);
+        window = std::min(window, mostWait());
         // In the fastest spams a click moved by half its length makes another spam.
         if (fast && usual <= kFastest && !setting<bool>("shift-fast-spam")) window = std::min(window, std::max(1, usual / 4));
         int W = std::min(window, e.baseEnd);
@@ -1893,7 +1893,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         // you're about as close to this wall as a steady spam comes to each.
         if (c0 < kNextEnough && room0 <= kFastRhythm && g_clicks.fresh() && setting<bool>("spam-first-click")) {
             int const at = e.baseEnd < window ? e.baseEnd - kSpamSpare : 0; // the wall is within the window
-            if (at > 1 && at <= kMostWait && at + kSpamSpare + room0 <= kFastRhythm && e.beat(at, target, kBeatMin, kFastRhythm, kBeatLook) > 0)
+            if (at > 1 && at <= mostWait() && at + kSpamSpare + room0 <= kFastRhythm && e.beat(at, target, kBeatMin, kFastRhythm, kBeatLook) > 0)
                 return done(at, WaveSpam, fmt::format("only a spam gets through here, and this is where it starts (you'd hit the other side in {} ticks)", room0));
         }
 
@@ -1946,7 +1946,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         // the Buffer Window that gets all the way through on its own. Not when
         // you have a rhythm and this input lasts past your next one anyway:
         // then you aren't holding on (weaving got worse). And only after a
-        // pause, and not past kMostWait where you'd still have plenty of time
+        // pause, and not past Longest Wave Wait where you'd still have plenty of time
         // for your next click: in real levels that cost more than it gave. A
         // portal into a dead end is worth the wait.
         int const reach = farGap();

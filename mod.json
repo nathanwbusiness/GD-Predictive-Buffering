@@ -59,6 +59,14 @@
 			"description": "Wave: in a fast, tight spam, delay most of your clicks by a few ticks when that gives you more room. You will feel it. Off: your rhythm is mostly left alone.",
 			"default": false
 		},
+		"wave-wait": {
+			"type": "int",
+			"name": "Longest Wave Wait",
+			"description": "Wave: how many ticks your click or release waits at most, 8 ticks is 33 ms. Higher saves very early clicks for one long hold, but spoils good clicks more often. It never waits longer than the Buffer Window. After a pause, into portals, and where your earlier tries say so, it may still wait up to the Buffer Window.",
+			"default": 8,
+			"min": 1,
+			"max": 120
+		},
 		"unsure-delay": {
 			"type": "int",
 			"name": "Unsure Delay",
