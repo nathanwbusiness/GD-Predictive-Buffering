@@ -1753,10 +1753,12 @@ namespace look {
         // Wave: a way on found without a search. It keeps going until it
         // crashes, turns `spare` ticks before that, and so on, from wall to
         // wall: that follows a corridor however it climbs, drops or bends.
-        // 1 = that lasts `len` ticks, 0 = not, -1 = out of time.
-        int bounce(int d, bool target, int spare, int len) {
-            if (!has(d)) return 0;
-            load(levels[0][d]);
+        // 1 = that lasts `len` ticks, 0 = not, -1 = out of time. `end` = the
+        // furthest tick it crashed on, `straight` = no change for that long.
+        // `from`: 0 = tick d with the button as it is, 2 = of laterWay's path.
+        int bounce(int d, bool target, int spare, int len, int* end = nullptr, int straight = 0, int from = 0) {
+            if (!from && !has(d)) return 0;
+            load(levels[from][d]);
             bool on = target;
             int turned = d;                       // the tick of the last change
             for (int u = d; u < d + len; ++u) {
@@ -1766,6 +1768,8 @@ namespace look {
                 if (st == St::Timeout) return -1;
                 if (st == St::Unknown || (st != St::Died && cur.mode != fast::Dart)) return 1;
                 if (st != St::Died) continue;
+                if (end) *end = std::max(*end, u);
+                if (turned == d && u - d < straight) return 0;
                 int const back = u - spare;
                 if (back < turned + kBounceLeast) return 0; // no room to turn
                 load(snapAt(1, back - d));
@@ -1776,6 +1780,97 @@ namespace look {
             return 1;
         }
         static constexpr int kBounceLeast = 2;    // ticks between two changes
+
+        // Keep this rhythm going from tick 0 on (`left` ticks until the first
+        // change, then every `gap`): is there a tick after `from` where
+        // staying with the button up, or down, goes straight for `straight`
+        // ticks and gets to tick `past`? 1 = yes, 0 = no, -1 = out of time.
+        int laterWay(int from, int left, int gap, int len, int straight, int past) {
+            if (!has(0)) return 0;
+            load(levels[0][0]);
+            bool on = cur.held;
+            int n = 0;
+            for (; n < len; ++n, --left) {
+                if (sim::overBudget()) return -1;
+                if (left <= 0) { on = !on; left = gap; }
+                save(snapAt(2, n));
+                St st = step(on, n);
+                if (st == St::Timeout) return -1;
+                if (st != St::Alive) break;
+            }
+            for (int d = from + 1; d < n; d += 2)
+                for (bool way : {false, true}) {
+                    int const r = bounce(d, way, 2, past - d, nullptr, straight, 2);
+                    if (r) return r;
+                }
+            return 0;
+        }
+
+        // The same, but it doesn't give up at an edge it can't turn away from
+        // that late: it turns sooner and sooner until it gets past. Returns
+        // the tick it can't get past, `len` = none, -1 = out of time. A dive
+        // that leaves through a gap in the floor gets through.
+        int follow(bool target, int len) {
+            if (!has(0)) return -1;
+            load(levels[0][0]);
+            bool on = target;
+            int turned = 0, before = 0, crash = -1, back = 0; // before = the turn before the one that's being moved
+            for (int u = 0; u < len; ++u) {
+                if (sim::overBudget()) return -1;
+                save(snapAt(1, u));
+                St st = step(on, u);
+                if (st == St::Timeout) return -1;
+                if (st == St::Unknown || (st != St::Died && cur.mode != fast::Dart)) return len;
+                if (st != St::Died) continue;
+                if (crash < 0 || u > crash + 2) { // a new spot
+                    before = turned;
+                    crash = u;
+                    back = 2;
+                    on = !on;
+                } else back += back; // that was no better: turn sooner
+                turned = crash - back;
+                if (turned < before + kBounceLeast) return crash;
+                load(snapAt(1, turned));
+                u = turned - 1;
+            }
+            return len;
+        }
+
+        // Wave: straight after follow() ended on tick `end`: could
+        // any clicks at all have got past that, from `back` ticks before it?
+        // Every tick both buttons, spots that meet count once.
+        Res pastEnd(int end, int back, int past) {
+            int const from = end - back;
+            if (from < 1 || static_cast<int>(levels[1].size()) <= from) return Res::Unknown;
+            if (dpCur.size() < kEndSpots) dpCur.resize(kEndSpots);
+            if (dpNxt.size() < kEndSpots) dpNxt.resize(kEndSpots);
+            load(levels[1][from]);
+            save(dpCur[0]);
+            size_t n = 1;
+            std::vector<long long> seen;
+            for (int u = from; u < end + past; ++u) {
+                size_t next = 0;
+                seen.clear();
+                for (size_t i = 0; i < n; ++i)
+                    for (bool on : {false, true}) {
+                        if (sim::overBudget()) return Res::Unknown;
+                        load(dpCur[i]);
+                        St st = step(on, u);
+                        if (st == St::Died) continue;
+                        if (st != St::Alive || cur.mode != fast::Dart) return Res::Yes;
+                        long long const spot = std::llround(cur.y * 4.0) * 2 + cur.up; // in wave the last button doesn't matter
+                        if (std::find(seen.begin(), seen.end(), spot) != seen.end()) continue;
+                        if (next >= kEndSpots) return Res::Yes; // that's open space
+                        seen.push_back(spot);
+                        save(dpNxt[next++]);
+                    }
+                if (!next) return Res::No;
+                n = next;
+                std::swap(dpCur, dpNxt);
+            }
+            return Res::Yes;
+        }
+        static constexpr size_t kEndSpots = 80;
 
         // The same for one uneven rhythm: this input lasts `mine` ticks, the
         // next one `other`, and so on, as when a spam climbs or drops.

@@ -98,7 +98,7 @@ namespace fast {
     // icon's angle matters (sim::endTick). Following it costs more than the
     // rest of a fast tick: only done if the look-ahead can reach such an object.
     inline bool turns = false;
-    inline constexpr float kReach = 480.f; // further than any look-ahead gets
+    inline constexpr float kReach = 800.f; // further than any look-ahead gets
 
     // Used up before the look-ahead began: it does nothing for the hidden player.
     inline bool goneAlready(GameObject* o) {

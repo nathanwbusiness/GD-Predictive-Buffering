@@ -1,3 +1,7 @@
+# v2.7.4
+- **Wave Spam stops when you stop.** After your last click it leaves the button where you have it whenever that takes you through an opening. Before, it could add clicks there, mostly as a mini wave.
+- **Wave Spam sees dead ends.** When a corridor ends in a wall and the only way on is a gap before it, the mod no longer spams you past the gap. It takes the last way out if spamming on in your rhythm leads into the wall.
+
 # v2.7.3
 - **Fixed: portals used as traps.** Some levels put rings of green cube portals around saws that a wave has to steer between (Ashley Wave Trials 2 at 79%). The mod counted turning into a cube there as getting through, and could even move a good click into the next ring. Now such a portal counts as a crash while you're a wave.
 - Fixed: one harmless difference could make the look-ahead slow for the rest of the session. It now also starts fresh in every level.

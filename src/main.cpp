@@ -265,6 +265,15 @@ namespace {
     constexpr int kSpamAgain = 8;      // nothing to do for a while: look again after this
     constexpr int kSpamAhead = 5;      // your button is fine for now if it can stay this long; then looks again
     constexpr long long kSpamLookUs = 800, kSpamTickUs = 200; // time to look: this much at most, and it comes back this much a tick (Nathan: 5 ms each tick was extremely laggy)
+    constexpr int kDeadEndLook = 300; // spamming on leads nowhere if it always ends at the same spot within this many ticks
+    constexpr int kDeadEndPast = 10;  // the other way must get this much further
+    constexpr int kDeadEndAgain = 24; // how often it looks for one
+    constexpr int kDeadEndBack = 20;  // no clicks may get past it from this many ticks before it
+    constexpr int kDropStraight = 30; // the way out goes straight for this long at least
+    constexpr long long kDeadEndUs = 250; // only looked for when the rest took no longer than this
+    constexpr int kDropTurn = 12;     // on the way out: your next input must go straight for this long
+    constexpr int kLastChance = 72;   // how far ahead another way out may come
+    constexpr int kDropLook = 48;     // you stopped spamming: staying with your button must last this long
     constexpr int kFlyRhythm = 28;     // ship: taps up to this far apart
     constexpr float kFlyRange = 24.f;  // ship: flying level = no more up and down than this over those inputs (30 is a block)
     constexpr float kFlyDrift = 8.f;   // and no further than this from the first of them to the last: more is climbing or diving
@@ -282,6 +291,10 @@ namespace {
         int wait = -1;         // ticks until it changes, -1 = not worked out
         int look = 0;          // ticks until the mod looks again, when no change is needed
         bool close = false;    // the last look found no way on a few ticks later
+        int wall = 0;          // wave: the tick a dead end stops you on if you spam on, 0 = none known
+        int wallAt = 0;        // when that was last checked
+        bool leaving = false;  // the mod took the last way out before the wall
+        int notWall = 0;       // a crash then that some clicks do get past
         int lucky = 0;         // ship: which of the heights worked last, tried first
         void stop() { *this = AutoSpam{}; }
         // One of your inputs. True once it's a spam.
@@ -956,6 +969,35 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         return levelOn(e, d, target) || (!sim::overBudget() && e.savable(d, target) == Res::Yes); // not only level ones
     }
 
+    // Nathan: a corridor can end in a wall, with a gap in the floor before it
+    // that you have to drop through. So: follow the corridor until that
+    // crashes, and check that no clicks at all get past that spot.
+    void findWall(look::Engine& e) {
+        auto& a = g_spam;
+        if (a.ship || a.wall || g_tick - a.wallAt < kDeadEndAgain || sim::elapsedUs() > kDeadEndUs) return;
+        sim::softDeadline = sim::hardDeadline;
+        a.wallAt = g_tick;
+        for (bool on : {g_buf[0].gdHeld, !g_buf[0].gdHeld}) {
+            int const end = e.follow(on, kDeadEndLook);
+            if (end < 0) { a.wallAt -= kDeadEndAgain * 2 / 3; return; } // no time: try again soon
+            if (end == kDeadEndLook || end < 2 * kDeadEndBack) continue;
+            Res const past = std::abs(g_tick + end - a.notWall) <= 2 ? Res::Yes : e.pastEnd(end, kDeadEndBack, 4);
+            if (past == Res::Unknown) { a.wallAt -= kDeadEndAgain * 2 / 3; return; }
+            if (past == Res::Yes) { a.notWall = g_tick + end; continue; }
+            a.wall = g_tick + end;
+            a.leaving = false;
+            plog::info("PIB: spamming on ends at a wall in {} ticks", end);
+            return;
+        }
+    }
+
+    // Does this get past the wall: straight on with the button going to `on`
+    // on tick d, no change for a while?
+    bool pastWall(look::Engine& e, int d, bool on) {
+        int const len = g_spam.wall + kDeadEndPast - g_tick - d;
+        return g_spam.wall && len > 0 && d >= 0 && d <= e.baseEnd && !sim::overBudget() && e.bounce(d, on, 2, len, nullptr, kDropStraight) > 0;
+    }
+
     // Ship: does flying level get through, with the button going to `on` on
     // tick d? `a.lucky` = the height that worked last.
     bool levelOn(look::Engine& e, int d, bool on) {
@@ -1038,6 +1080,16 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             plog::info("PIB: Straight Fly steps in, your clicks would crash here");
             return true;
         }
+        if (e.ok && a.wall > g_tick && pastWall(e, 0, b.gdHeld) && (a.leaving || e.laterWay(0, 0, a.gap, kLastChance, kDropStraight, a.wall + kDeadEndPast - g_tick) != 1)) {
+            // You're on the last way out before a dead end. This waits until
+            // it doesn't bring you back in there.
+            sim::softDeadline = sim::hardDeadline;
+            int const lastTick = std::min(most, e.baseEnd), len = a.wall + kDeadEndPast - g_tick;
+            while (d < lastTick && !sim::overBudget() && e.bounce(d, !b.gdHeld, 2, len - d, nullptr, kDropTurn) <= 0) ++d;
+            takeoverClockEnd();
+            if (d == 0) takeoverSend(); else a.wait = d;
+            return true;
+        }
         while (e.ok && d <= most && !sim::overBudget() && !wayOn(e, d)) ++d;
         bool const sure = e.ok && d > 0 && d <= most && !sim::overBudget();
         takeoverClockEnd();
@@ -1080,11 +1132,36 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             // there's no way on takes the longest to find out.
             int const last = std::min(kSpamAhead, e.baseEnd);
             int d = -1;
+            if (a.wall && a.wall <= g_tick) a.wall = 0;
+            if (a.wall && !pastWall(e, 0, g_buf[0].gdHeld)) {
+                bool const target = !g_buf[0].gdHeld;
+                while (d < last && pastWall(e, d + 1, target)) ++d;
+                // Only when it's your last chance: if you spam on as you do,
+                // there's no other way out later.
+                int const later = d < 0 || d == kSpamAhead ? 1
+                    : e.laterWay(d, a.mine.back() + a.gap - g_tick, a.gap, kLastChance, kDropStraight, a.wall + kDeadEndPast - g_tick);
+                if (later == 0 || (later < 0 && d == 0)) {
+                    a.leaving = true;
+                    a.look = 0;
+                    a.wait = d;
+                    takeoverClockEnd();
+                    return;
+                }
+                if (d == kSpamAhead) { a.look = kSpamAhead / 2; takeoverClockEnd(); return; } // still a way out from there
+                d = -1;
+            }
             if (!a.close && last == kSpamAhead && wayOn(e, last)) d = last;
             else while (d < last && wayOn(e, d + 1)) ++d;
+            // The other button may have no way on because you're on your way
+            // through an opening: then you stay as you are.
+            if (!a.ship && d < last && !sim::overBudget() && e.bounce(0, g_buf[0].gdHeld, 2, kWaveCheck, nullptr, kDropLook) > 0) {
+                a.look = kSpamAhead;
+                takeoverClockEnd();
+                return;
+            }
             bool const unsure = sim::overBudget();
             a.close = !a.ship && d != kSpamAhead; // then don't start with the last one again
-            if (d == kSpamAhead) a.look = kSpamAhead;   // from there it still has this way on
+            if (d == kSpamAhead) { a.look = kSpamAhead; findWall(e); } // from there it still has this way on
             else if (d > 0 && unsure) a.look = d;       // not sure about later: look again then
             else if (d >= 0 && (!unsure || a.ship)) { a.look = 0; a.wait = d; }
         }
@@ -1142,7 +1219,19 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 }
             return -1;
         };
-        int d = nearest(kSpamShift, [&](int t) { return e.beat(t, target, gap, gap, kSpamBeatLook) > 0; });
+        int d = -1;
+        if (g_spam.wall && g_spam.wall <= g_tick) g_spam.wall = 0;
+        if (g_spam.wall) {
+            if (pastWall(e, 0, !target)) { g_spam.look = kSpamAhead; return; }
+            e.waveGap = 2;
+            d = nearest(kSpamReach, [&](int t) { return pastWall(e, t, target); });
+        }
+        // You stopped, and this puts the button where you have it: the first
+        // tick that lets it stay there.
+        if (d < 0 && target == g_buf[0].realHeld && g_tick - g_spam.mine.back() > gap * 3 / 2) {
+            for (int t = first; t <= last && d < 0 && !sim::overBudget(); ++t) if (int const r = e.room(t, target); r == kSurvived || r >= kDropLook) d = t;
+        }
+        if (d < 0) d = nearest(kSpamShift, [&](int t) { return e.beat(t, target, gap, gap, kSpamBeatLook) > 0; });
         if (d < 0) {
             e.waveGap = 2; // the mod does the clicking, so it can be quick
             auto way = [&](int t) { return t >= first && t <= last && wayOn(e, t); };
@@ -1161,6 +1250,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             if (d < 0) d = mine;
         }
         g_spam.wait = d;
+        if (d >= kSpamAhead) findWall(e);
     }
 
     void decide(int idx, PlayerObject* p, bool target) {
