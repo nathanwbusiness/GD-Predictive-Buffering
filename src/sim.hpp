@@ -1648,18 +1648,19 @@ namespace look {
             return death == kSurvived ? kSurvived : death - d;
         }
 
-        // Ship, flown level at height `y`: how many ticks that lasts from here
-        // (at most `len`; past the ship part it counts as fine).
-        int fly(double y, int since, int len) {
-            if (!has(0)) return 0;
-            load(levels[0][0]);
-            bool on = cur.held;
-            for (int u = 0; u < len; ++u, ++since) {
+        // Ship: the button goes to `on` on tick d (it last changed `since`
+        // ticks before that) and from then on it's flown level at height `y`.
+        // How many ticks that lasts, at most `len`; past the ship part it
+        // counts as fine. -1 = out of time.
+        int fly(int d, bool on, double y, int since, int len) {
+            if (!has(d)) return 0;
+            load(levels[0][d]);
+            for (int u = d; u < d + len; ++u, ++since) {
                 if (sim::overBudget()) return -1;
                 if (bool const want = steer(y, cur.y, cur.yv, cur.up); want != on && since >= kSteerRest) { on = want; since = 0; }
                 St st = step(on, u);
                 if (st == St::Timeout) return -1;
-                if (st == St::Died) return u;
+                if (st == St::Died) return u - d;
                 if (st == St::Unknown || cur.mode != fast::Ship) return len;
             }
             return len;

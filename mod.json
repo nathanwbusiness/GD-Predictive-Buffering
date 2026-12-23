@@ -48,13 +48,13 @@
 		"wave-spam": {
 			"type": "bool",
 			"name": "Wave Spam",
-			"description": "The mod plays wave spam <cr>for you</c>. Once you click fast in wave, it takes over the button, and it clicks earlier or later than you do. In a straight part it keeps your rhythm perfectly even. Where the way goes up and down, it follows the rhythm the level needs. It goes on for as long as you keep clicking and stops when you stop.",
+			"description": "While you spam in wave, the mod <cr>clicks for you</c> when your own clicks would crash. Everything that would survive goes through exactly as you click it. Only at the last moment, when waiting longer would kill you, it presses or lets go for you, and your next click gives the button back. It stops when you stop spamming.",
 			"default": false
 		},
 		"ship-straight-fly": {
 			"type": "bool",
 			"name": "Ship Straight Fly",
-			"description": "The mod flies the ship level <cr>for you</c>. Once you tap to keep the ship at one height, it takes over the button and holds that height, or the closest one that gets past what's ahead. It goes on for as long as you keep tapping and stops when you stop or hold the button.",
+			"description": "While you tap to keep the ship at one height, the mod <cr>flies for you</c> when your own taps would crash. Taps that would survive go through exactly as you make them. Only at the last moment it takes the button and holds the ship level, and your next tap gives it back. It leaves climbing, diving and normal flying alone.",
 			"default": false
 		},
 		"wave-click-limit": {

@@ -56,9 +56,11 @@
 #include <Geode/modify/EnhancedGameObject.hpp>
 #include <Geode/modify/RingObject.hpp>
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <map>
+#include <numeric>
 #include <utility>
 
 using look::Res;
@@ -241,42 +243,51 @@ namespace {
     Clicks g_clicks;
 
     // ---- Wave Spam and Straight Fly (off by default) ----------------------------
-    // The only places where the mod presses and lets go for you. Once you spam
-    // in wave, or tap to keep a ship level, it does the clicking itself for as
-    // long as you keep clicking.
-    constexpr int kSpamStart = 5;      // this many inputs in a row, each within kFastRhythm ticks of the last, is a spam
+    // The only places where the mod presses and lets go for you, and only to
+    // save you. While you spam in wave, or tap to keep a ship level, your
+    // clicks go through as you make them for as long as anything could still
+    // save you after them (Nathan: never take control of something that would
+    // survive). Only when staying as you are for longer would lose the last way
+    // out does the mod change the button. Your next click gives it back.
+    constexpr int kSpamStart = 3;      // (more saved fewer runs and touched as much) this many inputs in a row, each within kFastRhythm ticks of the last, is a spam
     constexpr int kSpamPatience = 10;  // you've stopped if nothing comes for one and a half of your gaps and this
-    constexpr int kSpamBeatLook = 72;  // your rhythm is right for this spot if it gets this far
+    constexpr int kSpamBeatLook = 72;  // a steady rhythm works if it gets this far
     constexpr int kSpamReach = 40;     // latest next click tried, in ticks from now
     constexpr int kSpamShift = 3;      // your rhythm, started a bit sooner or later
-    constexpr int kSpamAgain = 8;      // no click needed for a while: look again after this
-    constexpr long long kSpamSoftUs = 5000, kSpamHardUs = 7000; // per click
+    constexpr int kSpamAgain = 8;      // nothing to do for a while: look again after this
+    constexpr int kSpamMargin = 0;     // steps in this many ticks before the last one that works: any more took over in runs you would have made
+    constexpr int kSpamStride = 4;     // looks for that tick in steps of this, then one by one
+    constexpr long long kSpamSoftUs = 5000, kSpamHardUs = 7000; // per look
     constexpr int kFlyRhythm = 28;     // ship: taps up to this far apart
-    constexpr float kFlyRange = 24.f;  // ship: flying level = no more up and down than this since the first of them (30 is a block)
+    constexpr float kFlyRange = 24.f;  // ship: flying level = no more up and down than this over those inputs (30 is a block)
+    constexpr float kFlyDrift = 8.f;   // and no further than this from the first of them to the last: more is climbing or diving
     constexpr int kFlyLook = 120, kFlyAgain = 6; // ticks it must get through at a height, how often it checks
-    constexpr float kFlyStep = 3.f; constexpr int kFlySteps = 20; // other heights tried
+    constexpr float kFlyStep = 6.f; constexpr int kFlySteps = 8; // other heights tried
     struct AutoSpam {
         bool ship = false;     // Straight Fly, not Wave Spam
-        float low = 0, high = 0; // ship: your heights since the first of those inputs
-        float home = 0, height = 0; // ship: the height you flew at, the one it flies at now
         std::vector<int> mine; // when your last inputs came
-        bool on = false;
+        std::vector<float> at; // and how high you were
+        float home = 0, height = 0; // ship: the height you flew at, the one the mod flies at
+        bool on = false;       // it's a spam: the mod watches
+        bool mod = false;      // the mod changed the button and you haven't clicked since
         int gap = 0;           // your rhythm: ticks between two inputs
-        int flipped = 0;       // when the mod last changed the button
-        int wait = -1;         // ticks until it changes it again, -1 = not worked out
-        int look = 0;          // ticks until it looks again, when no click is needed
+        int flipped = 0;       // when the button last changed in the game
+        int wait = -1;         // ticks until it changes, -1 = not worked out
+        int look = 0;          // ticks until the mod looks again, when no change is needed
         void stop() { *this = AutoSpam{}; }
         // One of your inputs. True once it's a spam.
-        bool add(int tick, int most) {
-            if (!mine.empty() && (tick < mine.back() || tick - mine.back() > most)) { if (!on) mine.clear(); }
-            if (mine.empty()) { low = 1e9f; high = -1e9f; }
+        bool add(int tick, float y, int most) {
+            if (!mine.empty() && (tick < mine.back() || tick - mine.back() > most) && !on) { mine.clear(); at.clear(); }
             mine.push_back(tick);
-            if (static_cast<int>(mine.size()) > kSpamStart) mine.erase(mine.begin());
+            at.push_back(y);
+            if (static_cast<int>(mine.size()) > kSpamStart) { mine.erase(mine.begin()); at.erase(at.begin()); }
             if (static_cast<int>(mine.size()) < kSpamStart) return false;
             gap = std::clamp((mine.back() - mine.front() + (kSpamStart - 1) / 2) / (kSpamStart - 1), 2, most);
             return true;
         }
-        bool over(int tick) const { return mine.empty() || tick < mine.back() || tick - mine.back() > gap * 3 / 2 + kSpamPatience; }
+        float up() const { return *std::max_element(at.begin(), at.end()) - *std::min_element(at.begin(), at.end()); }
+        bool level() const { return up() <= kFlyRange && std::abs(at.back() - at.front()) <= kFlyDrift; }
+        bool over(int tick) const { return mine.empty() || tick < mine.back() || tick - mine.back() > std::max(gap * 3 / 2, ship ? kFlyRhythm : 0) + kSpamPatience; }
     };
     AutoSpam g_spam;
 
@@ -915,29 +926,70 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         return p->m_isDart ? setting<bool>("wave-spam") : p->m_isShip && setting<bool>("ship-straight-fly");
     }
 
-    // Your input in wave or ship. True if the mod is doing the clicking: then
-    // it only says that you're still at it, and how fast.
+    // Is there a way on if the button changes on tick d? The mod does the
+    // clicking from there, so any clicks count.
+    bool wayOn(look::Engine& e, int d) {
+        auto& a = g_spam;
+        if (d < 0 || d > e.baseEnd || sim::overBudget()) return false;
+        bool const target = !g_buf[0].gdHeld;
+        if (!a.ship) return e.beat(d, target, a.gap, a.gap, kSpamBeatLook) > 0 || e.savable(d, target) == Res::Yes;
+        for (int k = 0; k <= kFlySteps; ++k)
+            for (float y : {a.home + kFlyStep * k, a.home - kFlyStep * k}) {
+                if (e.fly(d, target, y, 0, kFlyLook) >= kFlyLook) return true;
+                if (k == 0) break;
+            }
+        return e.savable(d, target) == Res::Yes; // not only level ones
+    }
+
+    // The button changes in the game, by you or by the mod.
+    void takeoverSend() {
+        auto& a = g_spam;
+        send(0, !g_buf[0].gdHeld);
+        a.flipped = g_tick;
+        a.wait = -1;
+        a.look = 0;
+        bool const mod = g_buf[0].gdHeld != g_buf[0].realHeld;
+        if (mod && !a.mod) {
+            a.height = a.home;
+            plog::info("PIB: {} steps in, your clicks would crash here", a.ship ? "Straight Fly" : "Wave Spam");
+        }
+        a.mod = mod;
+    }
+
+    // Your input in wave or ship. True if it's part of a spam the mod watches.
     bool takeoverInput(PlayerObject* p) {
         auto& a = g_spam;
         if (!takeoverFits(p) || a.ship != p->m_isShip) a.stop();
         if (!takeoverFits(p)) return false;
         a.ship = p->m_isShip;
-        bool const was = a.on, enough = a.add(g_tick, a.ship ? kFlyRhythm : kFastRhythm);
-        if (was) return true;
-        float const y = p->getPositionY();
-        a.low = std::min(a.low, y);
-        a.high = std::max(a.high, y);
-        if (!enough) return false;
-        if (a.ship && a.high - a.low > kFlyRange) { a.stop(); return false; } // climbing or diving: that's not level
-        a.on = true;
+        auto& b = g_buf[0];
+        bool const enough = a.add(g_tick, p->getPositionY(), a.ship ? kFlyRhythm : kFastRhythm);
+        if (a.mod) a.at.assign(a.at.size(), p->getPositionY()); // those heights were the mod's
+        if (!a.on) {
+            if (!enough || (a.ship && !a.level())) return false;
+            a.on = true;
+            a.flipped = g_tick - look::kSteerRest;
+            b.pending = false;
+            b.recheck = false;
+            plog::info("PIB: {} watches your clicks", a.ship ? "Straight Fly" : "Wave Spam");
+        } else if (a.ship && !a.mod && !a.level()) { // you're going somewhere
+            plog::info("PIB: Straight Fly stops, you're not flying level anymore");
+            a.stop();
+            return false;
+        }
+        if (a.ship && !a.mod) a.home = std::accumulate(a.at.begin(), a.at.end(), 0.f) / static_cast<float>(a.at.size());
+        a.mod = false;
         a.wait = -1;
         a.look = 0;
-        a.flipped = g_tick - look::kSteerRest;
-        a.home = a.height = (a.low + a.high) / 2;
-        g_buf[0].pending = false;
-        g_buf[0].recheck = false;
-        if (a.ship) plog::info("PIB: Straight Fly takes over at height {:.0f}", a.home);
-        else plog::info("PIB: Wave Spam takes over, your rhythm is a click or let-go every {} ticks", a.gap);
+        if (b.realHeld == b.gdHeld) return true; // the mod was there first, or you took it back
+        sim::startClock(kSpamSoftUs, kSpamHardUs);
+        look::Engine e(this, p, b.gdHeld, a.ship ? kFlyLook : kSpamReach, a.ship ? kFlyLook : kWaveCheck);
+        e.waveGap = 2;
+        int const most = std::min(windowTicks(), kSpamReach);
+        int d = 0;
+        while (e.ok && d <= most && !wayOn(e, d)) ++d;
+        if (!e.ok || d == 0 || d > most || sim::overBudget()) takeoverSend();
+        else a.wait = d;
         return true;
     }
 
@@ -945,41 +997,58 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     // back to where you have it.
     bool takeoverTick(PlayerObject* p) {
         auto& a = g_spam;
-        if (!a.on) {
-            if (a.ship && !a.mine.empty()) { a.low = std::min(a.low, p->getPositionY()); a.high = std::max(a.high, p->getPositionY()); }
-            return false;
-        }
+        if (!a.on) return false;
         bool const fits = takeoverFits(p) && a.ship == p->m_isShip;
         if (!fits || a.over(g_tick)) {
             plog::info("PIB: {} stops, {}", a.ship ? "Straight Fly" : "Wave Spam", fits ? "you stopped clicking" : "the part is over");
             a.stop();
             return false;
         }
-        if (a.ship) return flyLevel(p);
+        if (a.mod && a.ship) { flyLevel(p); return true; }
         if (a.look > 0 && --a.look > 0) return true;
-        if (a.wait < 0) planSpam(p);
+        if (a.wait < 0) { if (a.mod) planSpam(p); else watch(p); }
         else --a.wait;
-        if (a.wait == 0) {
-            send(0, !g_buf[0].gdHeld);
-            a.flipped = g_tick;
-            a.wait = -1;
-        }
+        if (a.wait == 0) takeoverSend();
         return true;
+    }
+
+    // The button is where you have it. How long can it stay there before
+    // there's no way out anymore?
+    void watch(PlayerObject* p) {
+        auto& a = g_spam;
+        sim::startClock(kSpamSoftUs, kSpamHardUs);
+        look::Engine e(this, p, g_buf[0].gdHeld, kSpamReach, a.ship ? kFlyLook : kWaveCheck);
+        e.waveGap = 2;
+        a.look = 1;
+        if (!e.ok) return;
+        int const last = std::min(kSpamReach, e.baseEnd);
+        int d = last;
+        while (d >= 0 && !wayOn(e, d)) d -= kSpamStride;
+        if (d < 0) { // nothing saves you: it stays your click
+            if (wayOn(e, 0)) d = 0; else return;
+        }
+        if (d == last && last == kSpamReach) { a.look = kSpamAgain; return; }
+        while (d < last && wayOn(e, d + 1)) ++d;
+        d = std::max(0, d - kSpamMargin);
+        if (d > kSpamAgain) { a.look = kSpamAgain; return; }
+        a.look = 0;
+        a.wait = d;
     }
 
     // Ship: stay at the height you were flying at. If something is in the way
     // there, the closest height that gets past it.
-    bool flyLevel(PlayerObject* p) {
+    void flyLevel(PlayerObject* p) {
         auto& a = g_spam;
         if (--a.look <= 0) {
             a.look = kFlyAgain;
             sim::startClock(kSpamSoftUs, kSpamHardUs);
-            look::Engine e(this, p, g_buf[0].gdHeld, 0, kFlyLook);
+            bool const held = g_buf[0].gdHeld;
+            look::Engine e(this, p, held, 0, kFlyLook);
             int most = -1;
             float best = a.height;
-            for (int k = 0; e.ok && k <= kFlySteps && most < kFlyLook; ++k)
-                for (float y : {a.home + kFlyStep * k, a.home - kFlyStep * k}) {
-                    int const n = e.fly(y, g_tick - a.flipped, kFlyLook);
+            for (int k = 0; e.ok && k <= 2 * kFlySteps && most < kFlyLook; ++k)
+                for (float y : {a.home + kFlyStep / 2 * k, a.home - kFlyStep / 2 * k}) {
+                    int const n = e.fly(0, held, y, g_tick - a.flipped, kFlyLook);
                     if (n > most) { most = n; best = y; }
                     if (k == 0) break;
                 }
@@ -990,11 +1059,10 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             send(0, want);
             a.flipped = g_tick;
         }
-        return true;
     }
 
-    // When to change the button next. Your own rhythm wherever that gets
-    // through, as in a straight corridor. Where the way goes up and down, the
+    // The mod has the button until you click: when to change it next. Your own
+    // rhythm wherever that gets through. Where the way goes up and down, the
     // rhythm the level asks for: the tick closest to yours from which there is
     // a way on.
     void planSpam(PlayerObject* p) {
@@ -1389,7 +1457,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         // must come later instead, which moves most of the clicks a little
         // and gets through far more often (tests/play.cpp).
         bool const fast = usual > 0 && usual <= kFastRhythm;
-        int const soonest = !fast ? 0 : setting<bool>("shift-fast-spam") ? kNextSoonest : kNextSoonestFast;
+        int const soonest = !fast ? 0 : setting<bool>("shift-fast-spam") && !setting<bool>("wave-spam") ? kNextSoonest : kNextSoonestFast;
         int const least = fast ? 0 : e.waveGap;
         auto count = [&](int d) { return known(w.counts, d, [&] { return e.nextClick(d, target, std::max(soonest, d + least), need, kNextEnough); }); };
         auto done = [&](int at, WaveCase t, std::string why) { w.at = at; w.kind = t; w.why = std::move(why); return w; };
