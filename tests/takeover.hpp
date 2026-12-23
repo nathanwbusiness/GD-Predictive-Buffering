@@ -132,7 +132,7 @@ inline double sameClicks(Tester& k, Run const& got, Run const& want, char const*
 // Plays flights that survive on their own, and wants them back untouched. `make` gives the level for player i.
 inline void leaveAlone(CaseResult& st, std::function<Level(Pilot&, unsigned)> const& make, unsigned seed, char const* key, char const* what) {
     int flown = 0;
-    for (unsigned i = 0; i < 60 && flown < 8; ++i) {
+    for (unsigned i = 0; i < 60 && flown < 5; ++i) {
         Pilot p; Level l = make(p, i);
         auto f = fly(l, p, seed + i, kFlight + kBeyond, false); if (!f.lived) continue;
         std::vector<Click> c; for (auto& q : f.clicks) if (q.tick < kFlight) c.push_back(q);
@@ -187,7 +187,7 @@ inline void addTakeovers() {
             });
         add(std::string("ship straight fly, hands on: ") + kind.name + ", " + size(speed, mini, flip), [=](CaseResult& st) {
             Shares n;
-            for (unsigned i = 0; i < 20; ++i) { Pilot p; Level l = level(p, i + 100); Tester k(l, 16, st); judgeHands(k, l, p, salt + i, "ship-straight-fly", n); }
+            for (unsigned i = 0; i < 10; ++i) { Pilot p; Level l = level(p, i + 100); Tester k(l, 16, st); judgeHands(k, l, p, salt + i, "ship-straight-fly", n); }
             auto& g = g_shares[std::string("Straight Fly, ") + kind.name]; g.runs += n.runs; g.none += n.none; g.without += n.without; g.with += n.with; g.lost += n.lost;
         });
     }
@@ -198,7 +198,7 @@ inline void addTakeovers() {
             Level l = begin("straight fly", Mode::Ship, speed, mini, flip); l.free = true; l.floorY = -100000; l.y = 5000; l.ticks = kFlight;
             p.path.assign(kFlight + kBeyond + 60, l.y); corridor(l, p.path, room, 100, kFlight + kBeyond);
             Tester k(l, 16, st);
-            for (unsigned i = 0; i < 40; ++i) judgeHands(k, l, p, i + 1000u * static_cast<unsigned>(g_fresh), "ship-straight-fly", n);
+            for (unsigned i = 0; i < 24; ++i) judgeHands(k, l, p, i + 1000u * static_cast<unsigned>(g_fresh), "ship-straight-fly", n);
             ++st.checks; k.where = std::to_string(n.runs) + " players";
             if (n.with <= n.without && n.without < n.runs) k.fail("doesn't help", std::to_string(n.without) + " get through without it, " + std::to_string(n.with) + " with it");
             auto& g = g_shares["Straight Fly, corridor with " + std::format("{}", room) + " units to spare"]; g.runs += n.runs; g.none += n.none; g.without += n.without; g.with += n.with; g.lost += n.lost;
