@@ -350,6 +350,61 @@ inline void addTests() {
         float x = 60 * s, y = 200 - 60 * s;
         for (int i = 2; i < 13; ++i) { l.objs.push_back(block(x + 20.f * i + 34, y + 20.f * i, 20, 20)); l.objs.push_back(block(x + 20.f * i - 34, y + 20.f * i, 20, 20)); }
         return l; }, 36, 70, 400, 24, 64);
+    // Nathan's interview, Dec 23. A wall with a hole in it, `lead` ticks up the diagonal from where you
+    // should press, and a diagonal tunnel behind it. Pressed early you hit the wall above the hole.
+    for (int upside = 0; upside < 2; ++upside) for (int mini = 0; mini < 2; ++mini) for (float speed : {0.7f, 0.9f, 1.1f, 1.3f, 1.6f}) for (int lead : {12, 30, 90}) for (int window : {8, 16, 40})
+        add("interview, wave through a hole: " + std::to_string(lead) + " ticks ahead, speed " + std::format("{}", speed) + (mini ? ", mini" : "") + (upside ? ", upside down" : "") + ", window " + std::to_string(window), [=](CaseResult& st) {
+            Level l = begin("hole", Mode::Wave, speed, mini, upside); l.free = true; l.ticks = 330; l.floorY = 90;
+            float s = xStep(speed), way = upside ? -1.f : 1.f, steep = mini ? 2.f : 1.f, x0 = 70 * s;
+            l.y = 2000; float y0 = l.y - way * steep * x0, half = steep * 5 * s + 12;
+            for (int i = 0; i < 8; ++i) {
+                float x = x0 + lead * s + 10.f * i, y = y0 + way * steep * (x - x0), tall = i ? 100.f : 900.f;
+                for (float side : {-1.f, 1.f}) l.objs.push_back({Type::Hazard, x, y + side * (half + tall / 2), 10, tall, 8});
+            }
+            Oracle o(l); Tester k(l, window, st); int through = 0, saved = 0;
+            for (int t = 70 - std::min(window + 4, 44); t <= 76; ++t) {
+                auto r = k.play({{t, true}}, l.ticks); k.inputs(r, 0, l.ticks); k.decisions(r, o);
+                o.replay({}, t); State at; grab(o.w, at);
+                if (o.alone(at, t, 0, true, 150) == 150) ++through; else saved += r.died < 0;
+            }
+            ++st.checks; if (!through) { ++st.failed; st.why.push_back("nobody gets through: this tests nothing"); }
+        });
+    // Ashley Wave Trials 2, right at the start: hold the press and you hit a saw 42 ticks later, press about 10
+    // ticks later and you pass under it. "Delay about 10 ticks: hold-through that works wins."
+    add("interview, wave under the first saw", [](CaseResult& st) {
+        Level l = begin("first saw", Mode::Wave, 0.7f); l.free = true; l.ticks = 300; l.floorY = 90;
+        float s = xStep(0.7f); int const at112 = static_cast<int>(std::lround(112 / s)); l.y = 127 + at112 * s;
+        l.objs.push_back({Type::Hazard, 165, 174, 14, 14, 88, false, 0, false, false, 7});
+        Oracle o(l); Tester k(l, 16, st); int saved = 0;
+        for (int t = at112 - 3; t <= at112 + 3; ++t) {
+            auto r = k.play({{t, true}}, l.ticks); k.inputs(r, 0, l.ticks); k.decisions(r, o);
+            o.replay({}, t); State at; grab(o.w, at); ++st.checks;
+            if (o.alone(at, t, 0, true, 150) < 150) { ++saved; if (r.died >= 0) k.fail("not saved", "press " + std::to_string(t) + " hits the saw, a later tick in the window passes under it"); }
+        }
+        ++st.checks; if (!saved) { ++st.failed; st.why.push_back("nobody hits the saw: this tests nothing"); }
+    });
+    // The first click of a spam comes early, the rest is on the beat (question 5): wait if that fixes it.
+    for (float speed : {0.7f, 0.9f, 1.1f, 1.3f, 1.6f}) for (int beat : {4, 6, 8, 12})
+        add("interview, wave spam entry: every " + std::to_string(beat) + " ticks, speed " + std::format("{}", speed), [=](CaseResult& st) {
+            Level l = begin("spam entry", Mode::Wave, speed); l.free = true; l.floorY = 90; l.y = 500; float s = xStep(speed);
+            int const start = 40, beats = 14, end = start + beat * beats; l.ticks = end + 1;
+            // A flat corridor just wide enough to go up and down in, 2.5 ticks to spare each way.
+            float low = l.y - start * s, high = low + beat * s;
+            for (float x = (start + 1) * s; x < (end + 20) * s; x += 10) for (float side : {-1.f, 1.f})
+                l.objs.push_back({Type::Hazard, x + 10, (side < 0 ? low : high) + side * (5 + 2.5f * s + 30), 10, 60, 8});
+            Oracle o(l); Tester k(l, 16, st); int saved = 0;
+            for (int early = 0; early <= 4; ++early) {
+                auto clicks = [&](int first) { std::vector<Click> c{{first, true}}; for (int i = 1; i < beats; ++i) c.push_back({start + beat * i, i % 2 == 0}); return c; };
+                auto lives = [&](int first) { o.replay(clicks(first), l.ticks); return !o.w.dead(); };
+                int const t = start - early; bool now = lives(t), later = false;
+                for (int d = 1; d <= 16 && t + d < start + beat; ++d) later |= lives(t + d);
+                if (!now && !later) continue;
+                auto r = k.play(clicks(t), l.ticks); k.inputs(r, 0, l.ticks); ++st.checks;
+                if (r.died < 0) { saved += !now; continue; }
+                k.fail(now ? "made worse" : "not saved", "first click " + std::to_string(early) + " ticks early, " + (now ? "it lives without the mod" : "a later one fixes it"));
+            }
+            ++st.checks; if (!saved && !st.failed) { ++st.failed; st.why.push_back("nothing to save: this tests nothing"); }
+        });
     // Nathan, Dec 23: the wave lets go one tick before a gravity portal and misses it. You hold your way
     // up a diagonal tunnel with a portal in it. Let go in the portal and you keep going up, before it you drop.
     for (int upside = 0; upside < 2; ++upside) for (int mini = 0; mini < 2; ++mini) for (float speed : {0.9f, 1.1f, 1.3f}) for (float rot : {0.f, 45.f, -45.f, 30.f, -60.f})

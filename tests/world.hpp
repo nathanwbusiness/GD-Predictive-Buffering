@@ -349,9 +349,9 @@ namespace test {
             }
         }
         // Tries leaving the button alone first, then changing it as late as possible. True: alive at `end`.
-        // With `grid`, only every other tick may have a change, at least 4 after the one
+        // With `grid`, only every other tick may have a change, at least `gap` after the one
         // before: if both halves have a way out, it doesn't hang on one exact tick.
-        int grid = -1;
+        int grid = -1, gap = 4;
         std::vector<Click> route; // the clicks of the last way out found, last one first
         std::string way() const { std::string r; for (size_t i = route.size(); i-- > 0;) r += (r.empty() ? "" : " ") + std::string(route[i].down ? "press " : "release ") + std::to_string(route[i].tick); return r.empty() ? "no more clicks" : r; }
         bool intoDual = false; // some path went through a dual portal: a second player, not followed here
@@ -360,9 +360,9 @@ namespace test {
             if (t >= end) { route.clear(); return true; }
             if (nodes >= cap) return false;
             if (w.g->m_gameState.m_isDualMode) { intoDual = true; return false; }
-            if (!seen.insert(key(t) + (grid < 0 ? 0 : std::min(t - last, 4))).second) return false;
+            if (!seen.insert(key(t) + (grid < 0 ? 0 : std::min(t - last, gap))).second) return false;
             State s; grab(w, s);
-            for (int change = 0; change < (grid < 0 || ((t & 1) == grid && t - last >= 4) ? 2 : 1); ++change) {
+            for (int change = 0; change < (grid < 0 || ((t & 1) == grid && t - last >= gap) ? 2 : 1); ++change) {
                 if (change) put(w, s);
                 ++nodes;
                 bool held = w.g->m_player1->m_holdingButtons[1];
@@ -392,6 +392,12 @@ namespace test {
             if (search(t + d + 1, t + d + kSafe, t + d)) return Can::Tight;
             if (nodes >= cap || intoDual) return Can::Unsure;
             return best - (t + d) < kDoomed ? Can::No : Can::Unsure;
+        }
+        // The same, but every click and every let-go after this change lasts at least 8 ticks. In wave
+        // only that counts as a fix (Nathan's interview, Dec 23: questions 3 and 3b).
+        static constexpr int kFixGap = 8;
+        Can fixable(State const& at, int t, int d, bool down) {
+            gap = kFixGap; Can c = savable(at, t, d, down); gap = 4; return c;
         }
         // A press that is still held when it runs into an orb fires it there. Nathan died from
         // clicks that could only be saved by letting go just before the orb (green orb, v2.1.29),
