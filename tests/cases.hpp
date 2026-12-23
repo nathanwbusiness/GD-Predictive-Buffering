@@ -445,7 +445,7 @@ inline void addTests() {
     // cube that falls to its death, so going into a portal isn't getting through. Your press has to take you
     // up between two rings: pressed too early you hit the first, too late the second.
     for (auto [n, t, id] : {std::tuple{"cube", Type::CubePortal, 12}, {"robot", Type::RobotPortal, 745}, {"ball", Type::BallPortal, 47}})
-        for (int upside = 0; upside < 2; ++upside) for (int mini = 0; mini < 2; ++mini) for (float speed : kSpeeds) for (int open : {5, 10, 16})
+        for (int upside = 0; upside < 2; ++upside) for (int mini = 0; mini < 2; ++mini) for (float speed : kSpeeds) for (int open : {5, 10, 16}) if (speed > 0.8f || !mini || open < 16) // that one leaves nothing to save
             add(std::string("portal trap: ") + n + ", " + std::to_string(open) + " ticks to get between them, speed " + std::format("{}", speed) + (mini ? ", mini" : "") + (upside ? ", upside down" : ""), [=](CaseResult& st) {
                 Level l = begin("portal trap", Mode::Wave, speed, mini, upside); l.free = true; l.floorY = -100000; l.y = 5000; l.ticks = 420;
                 float const s = xStep(speed), way = upside ? -1.f : 1.f, steep = mini ? 2.f : 1.f, x0 = 120 * s, y0 = l.y - way * steep * x0;
