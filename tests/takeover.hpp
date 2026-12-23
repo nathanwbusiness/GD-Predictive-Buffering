@@ -316,6 +316,43 @@ inline void addTakeovers() {
             ++st.checks; if (!flown) { ++st.failed; st.why.push_back("nobody survives: this tests nothing"); }
         });
     }
+    // Spike spam: a spike under every low point and over every high point of your way, and nothing else. Nathan,
+    // Dec 23, Ashley Wave Trials at 0.8%: a click every 20 ticks or so, "easy to pass without the mod on", but
+    // with it the wave "goes like crazy all over the place". Between two clicks you always fly at a spike, so
+    // "this crashes unless you click again" says nothing about a click: you do click again.
+    for (float speed : kSpeeds) for (int mini = 0; mini < 2; ++mini) for (int beat : {8, 12, 16, 20, 24}) for (int window : {16, 32}) for (int on = 0; on < 2; ++on)
+        add(std::string("spike spam, ") + (on ? "Wave Spam on: " : "your own: ") + "every " + std::to_string(beat) + " ticks, window " + std::to_string(window) + ", " + size(speed, mini, false), [=](CaseResult& st) {
+            float const s = xStep(speed), rise = s * (mini ? 2.f : 1.f), icon = mini ? 3.f : 5.f;
+            int flown = 0; auto& g = g_shares[std::string("Spike spam, ") + (on ? "Wave Spam on" : "Wave Spam off") + ", window " + std::to_string(window)];
+            for (unsigned i = 0; i < 60 && flown < 12; ++i) {
+                Rng r(static_cast<unsigned>(beat * 131 + mini * 7 + static_cast<int>(speed * 100) * 1009 + g_fresh * 50021) + i);
+                Level l = begin("spikes", Mode::Wave, speed, mini); l.free = true; l.floorY = -100000; l.y = 5000; l.ticks = kFlight;
+                Pilot p; p.rise = rise; p.jitter = 1 + beat / 16.0;
+                float const room = 5 * rise + static_cast<float>(ri(r, 0, 8)); // about 5 ticks off is still fine
+                bool up = false; int next = beat / 2; float y = l.y; std::vector<std::pair<int, bool>> turns;
+                for (int t = 0; t < kFlight + kBeyond + 60; ++t) {
+                    if (t == next) { p.beat.push_back(t); if (t > 3 * beat) l.objs.push_back({Type::Hazard, t * s, y + (up ? 1 : -1) * (room + icon + 12), 8, 24, 8}); up = !up; next += beat; }
+                    p.path.push_back(y); y += up ? rise : -rise;
+                }
+                auto alone = fly(l, p, i, kFlight + kBeyond, false); if (!alone.lived) continue;
+                ++flown; ++g.runs; ++g.none;
+                std::map<std::string, long long> with{{"buffer-window", window}, {"wave-spam", on}};
+                // Your own hands, which react to where the wave goes.
+                auto f = fly(l, p, i, kFlight, true, with); ++st.checks; (on ? g.with : g.without) += f.lived;
+                Tester k(l, window, st); k.where = "player " + std::to_string(i);
+                if (!f.lived) k.fail("throws you off your spam", "gets through without the mod, crashes on tick " + std::to_string(f.died) + " with it");
+                // The same clicks: each comes when you press. The first three show the rhythm.
+                std::vector<Click> mine; for (auto& q : alone.clicks) if (q.tick < kFlight) mine.push_back(q);
+                forget(); k.with = {{"wave-spam", on}}; auto got = k.play(mine, kFlight); ++st.checks;
+                std::set<std::pair<int, bool>> sent; for (auto& d : got.sent) sent.insert({d.tick, d.down});
+                int moved = 0, all = 0; for (size_t j = 3; j < mine.size(); ++j) if (got.died < 0 || mine[j].tick <= got.died) { ++all; bool same = false; for (int d = 0; d <= 2; ++d) same |= sent.count({mine[j].tick + d, mine[j].down}) > 0; moved += !same; }
+                auto& m = g_moved[std::string("Spike spam, ") + (on ? "Wave Spam on" : "Wave Spam off")]; m.first += moved; m.second += all;
+                k.where = "player " + std::to_string(i);
+                if (got.died >= 0) k.fail("kills a flight that survives", "crash on tick " + std::to_string(got.died) + ", " + std::to_string(moved) + " of " + std::to_string(all) + " clicks moved more than 2 ticks");
+                else if (moved) k.fail("breaks your rhythm", std::to_string(moved) + " of " + std::to_string(all) + " clicks moved more than 2 ticks");
+            }
+            ++st.checks; if (flown < 3) { ++st.failed; st.why.push_back("only " + std::to_string(flown) + " survive: this tests nothing"); }
+        });
     auto kinds = flights();
     // ---- ship -----------------------------------------------------------------------------
     for (size_t n = 0; n < kinds.size(); ++n) for (float speed : kSpeeds) for (int mini = 0; mini < 2; ++mini) for (int flip = 0; flip < 2; ++flip) {
