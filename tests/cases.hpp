@@ -457,8 +457,10 @@ inline void addTests() {
                 };
                 float const near1 = 40 * s, near2 = near1 + 80;
                 ring(x0 + near1, y0 + way * (near1 * steep + reach)); ring(x0 + near2, y0 + way * (near2 * steep - reach));
-                // Spikes under your way kill everything that falls, soon enough for the mod to see it coming.
-                l.objs.push_back({Type::Hazard, x0 + near1 + 1000, y0 + way * (near1 * steep - 2 * open * s * steep - 30), 2000, 20, 8});
+                // Spikes climb along under your way and kill everything that falls, soon enough for the mod to see it coming.
+                float const under = 2 * open * s * steep + 30;
+                l.objs.push_back({Type::Hazard, x0 + near1 + 60, y0 + way * (near1 * steep - under - 150), 120, 320, 8});
+                for (int i = 0; i < 12; ++i) l.objs.push_back({Type::Hazard, x0 + near1 + 160 + 80 * i, y0 + way * ((near1 + 120 + 80 * i) * steep - under - 150), 80, 320, 8});
                 Oracle o(l); int saved = 0, fine = 0;
                 for (int window : {16, 24}) {
                     Tester k(l, window, st);
