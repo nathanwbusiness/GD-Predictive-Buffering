@@ -269,7 +269,7 @@ namespace {
     constexpr float kFlyRange = 24.f;  // ship: flying level = no more up and down than this over those inputs (30 is a block)
     constexpr float kFlyDrift = 8.f;   // and no further than this from the first of them to the last: more is climbing or diving
     constexpr int kFlyLook = 120, kFlyAgain = 6; // ticks it must get through at a height, how often it checks
-    constexpr float kFlyStep = 6.f; constexpr int kFlySteps = 8; // other heights tried
+    constexpr float kFlySteps[] = {0, 2, 4, 7, 11, 17, 26, 40}; // how much higher and lower than that it tries
     struct AutoSpam {
         bool ship = false;     // Straight Fly, not Wave Spam
         std::vector<int> mine; // when your last inputs came
@@ -952,15 +952,22 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 || e.bounce(d, target, 2, kWaveCheck) > 0 || e.bounce(d, target, 1, kWaveCheck) > 0 || e.bounce(d, target, 4, kWaveCheck) > 0
                 || e.savable(d, target) == Res::Yes;
         }
+        return levelOn(e, d, target) || (!sim::overBudget() && e.savable(d, target) == Res::Yes); // not only level ones
+    }
+
+    // Ship: does flying level get through, with the button going to `on` on
+    // tick d? `a.lucky` = the height that worked last.
+    bool levelOn(look::Engine& e, int d, bool on) {
+        auto& a = g_spam;
+        int const since = on == g_buf[0].gdHeld ? g_tick - a.flipped + d : 0;
         auto lasts = [&](int k) { // 0 = the height you fly at, then a step up, a step down, ...
-            float const y = a.home + kFlyStep * static_cast<float>(k % 2 ? (k + 1) / 2 : -k / 2);
-            return e.fly(d, target, y, 0, kFlyLook) >= kFlyLook;
+            float const y = a.home + (k % 2 ? 1.f : -1.f) * kFlySteps[(k + 1) / 2];
+            return e.fly(d, on, y, since, kFlyLook) >= kFlyLook;
         };
         if (lasts(a.lucky)) return true;
-        for (int k = 0; k <= 2 * kFlySteps && !sim::overBudget(); ++k)
+        for (int k = 0; k < 2 * std::ssize(kFlySteps) - 1 && !sim::overBudget(); ++k)
             if (k != a.lucky && lasts(k)) { a.lucky = k; return true; }
-        if (sim::overBudget()) return false;
-        return e.savable(d, target) == Res::Yes; // not only level ones
+        return false;
     }
 
     // Starts the clock for one look, or false if there's no time to spend yet.
@@ -1018,6 +1025,18 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         look::Engine e(this, p, b.gdHeld, most, a.ship ? kFlyLook : kWaveCheck);
         e.waveGap = 2;
         int d = 0;
+        if (a.ship && e.ok && !wayOn(e, 0)) {
+            // This would crash. The mod keeps the ship level instead, if that
+            // works: with the button as it still is in the game.
+            sim::softDeadline = sim::hardDeadline;
+            bool const saved = levelOn(e, 0, b.gdHeld);
+            takeoverClockEnd();
+            if (!saved) { takeoverSend(); return true; }
+            a.mod = true;
+            a.height = a.home;
+            plog::info("PIB: Straight Fly steps in, your clicks would crash here");
+            return true;
+        }
         while (e.ok && d <= most && !sim::overBudget() && !wayOn(e, d)) ++d;
         bool const sure = e.ok && d > 0 && d <= most && !sim::overBudget();
         takeoverClockEnd();
@@ -1083,8 +1102,8 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             look::Engine e(this, p, held, 0, kFlyLook);
             int most = -1;
             float best = a.height;
-            for (int k = 0; e.ok && k <= 2 * kFlySteps && most < kFlyLook; ++k)
-                for (float y : {a.home + kFlyStep / 2 * k, a.home - kFlyStep / 2 * k}) {
+            for (int k = 0; e.ok && k < std::ssize(kFlySteps) && most < kFlyLook; ++k)
+                for (float y : {a.home + kFlySteps[k], a.home - kFlySteps[k]}) {
                     int const n = e.fly(0, held, y, g_tick - a.flipped, kFlyLook);
                     if (n > most) { most = n; best = y; }
                     if (k == 0) break;
