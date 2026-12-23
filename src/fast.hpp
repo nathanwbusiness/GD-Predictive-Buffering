@@ -4,7 +4,7 @@
 // Most ticks the hidden player spends flying through empty air or running
 // along flat ground. The game's own code takes about a microsecond for such a
 // tick, nearly all of it spent finding out that nothing is there. Here the
-// few numbers that change in it are kept in a small struct and moved forward
+// few numbers that change in it are kept in a mini struct and moved forward
 // with the same arithmetic the game uses (PlayerObject::updateJump and update
 // in GeometryDash.exe 2.2091, down to where it rounds to float). The moment
 // anything is near enough to matter, the game's own code runs that tick.
@@ -327,7 +327,7 @@ namespace fast {
             double yv = l.yv, hi = 8.f / s, lo = -6.4f / s;
             if (l.up ? (yv <= 0 && yv > -hi) || (yv >= 0 && -lo > yv) : (yv >= 0 && hi > yv) || (yv <= 0 && yv > lo)) l.accel = false;
             if (l.accel && l.mode != Dart) return false;
-            float small = 0.8f, big = s;
+            float mini = 0.8f, big = s;
             if (l.mode == Ship) {
                 bool fall = falling(l, yv);
                 float k = l.jump ? -1.f : fall ? 0.8f : 1.2f;
@@ -357,13 +357,13 @@ namespace fast {
 #endif
                 }
                 yv = rounded(yv + static_cast<double>(-(f * (dt * g) * (l.size != 1.f ? 0.6f : 0.4f))));
-                small = big = 1.f;
+                mini = big = 1.f;
             } else {
                 yv = rounded(l.dx * f * (l.jump ? 1.0 : -1.0));
             }
             if (l.jump) l.touching = false;
             if (l.mode != Dart) {
-                double a = l.up ? -8.f / big : small * -8.f / big, b = l.up ? small * 8.f / big : 8.f / big;
+                double a = l.up ? -8.f / big : mini * -8.f / big, b = l.up ? mini * 8.f / big : 8.f / big;
                 if (yv < a) yv = rounded(a);
                 if (yv > b) yv = rounded(b);
             }
