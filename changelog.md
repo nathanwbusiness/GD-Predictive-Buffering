@@ -1,3 +1,9 @@
+# v2.7.6
+- **Ship Straight Fly steps in on your last safe tick.** It now works out for how long it could still keep the ship level, and only takes over when that runs out. Before, it often noticed too late, mostly at the first spikes of a corridor.
+- It no longer stops in the middle of a corridor because your last clicks went up or down.
+- A click of yours that would crash gets held back also when a very quick next click could have saved it.
+- Climbs, dives and curves you get through yourself stay untouched, and it takes less than a third of the time per tick.
+
 # v2.7.5
 - **Portals: traps and the ones you're meant to take.** v2.7.3 counted every portal with another of its kind close by as a trap, also two or three in a row that you have to go into. Now a portal out of the wave only counts as a trap if you could stay a wave and get on, and the portal leads nowhere. That also catches trap portals with other spacing.
 

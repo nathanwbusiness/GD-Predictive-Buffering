@@ -274,7 +274,10 @@ namespace {
     constexpr int kDropTurn = 12;     // on the way out: your next input must go straight for this long
     constexpr int kLastChance = 72;   // how far ahead another way out may come
     constexpr int kDropLook = 48;     // you stopped spamming: staying with your button must last this long
-    constexpr int kFlyRhythm = 28;     // ship: taps up to this far apart
+    constexpr int kFlyRhythm = 60;     // ship: taps up to this far apart
+    constexpr int kFlySoon = 36, kFlySoonest = 32; // ship: it steps in only for a crash this close, further on you still have time. The second: when you're climbing or diving
+    constexpr int kShipNext = 8;       // ship: your next click comes this many ticks after this one, at least
+    constexpr int kFlySilence = 120;   // it only acts when you'd crash, so it can go on watching this long after your last input
     constexpr float kFlyRange = 24.f;  // ship: flying level = no more up and down than this over those inputs (30 is a block)
     constexpr float kFlyDrift = 8.f;   // and no further than this from the first of them to the last: more is climbing or diving
     constexpr int kFlyLook = 120, kFlyAgain = 6; // ticks it must get through at a height, how often it checks
@@ -309,7 +312,7 @@ namespace {
         }
         float up() const { return *std::max_element(at.begin(), at.end()) - *std::min_element(at.begin(), at.end()); }
         bool level() const { return up() <= kFlyRange && std::abs(at.back() - at.front()) <= kFlyDrift; }
-        bool over(int tick) const { return mine.empty() || tick < mine.back() || tick - mine.back() > std::max(gap * 3 / 2, ship ? kFlyRhythm : 0) + kSpamPatience; }
+        bool over(int tick) const { return mine.empty() || tick < mine.back() || tick - mine.back() > std::max(gap * 3 / 2, ship ? kFlySilence : 0) + kSpamPatience; }
     };
     AutoSpam g_spam;
 
@@ -1001,14 +1004,16 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
 
     // Ship: does flying level get through, with the button going to `on` on
     // tick d? `a.lucky` = the height that worked last.
-    bool levelOn(look::Engine& e, int d, bool on) {
+    bool levelOn(look::Engine& e, int d, bool on, bool quick = false, int stay = 0) {
         auto& a = g_spam;
-        int const since = on == g_buf[0].gdHeld ? g_tick - a.flipped + d : 0;
+        int const since = on == g_buf[0].gdHeld ? g_tick - a.flipped + d : -stay; // `stay`: it can't change again for that long
+        int const soon = a.level() ? kFlySoon : kFlySoonest;
         auto lasts = [&](int k) { // 0 = the height you fly at, then a step up, a step down, ...
             float const y = a.home + (k % 2 ? 1.f : -1.f) * kFlySteps[(k + 1) / 2];
-            return e.fly(d, on, y, since, kFlyLook) >= kFlyLook;
+            return e.fly(d, on, y, since, soon) >= soon;
         };
         if (lasts(a.lucky)) return true;
+        if (quick) return false;
         for (int k = 0; k < 2 * std::ssize(kFlySteps) - 1 && !sim::overBudget(); ++k)
             if (k != a.lucky && lasts(k)) { a.lucky = k; return true; }
         return false;
@@ -1048,18 +1053,16 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         bool const enough = a.add(g_tick, p->getPositionY(), a.ship ? kFlyRhythm : kFastRhythm);
         if (a.mod) a.at.assign(a.at.size(), p->getPositionY()); // those heights were the mod's
         if (!a.on) {
-            if (!enough || (a.ship && !a.level())) return false;
+            if (!enough) return false;
             a.on = true;
             a.flipped = g_tick - look::kSteerRest;
             b.pending = false;
             b.recheck = false;
             plog::info("PIB: {} watches your clicks", a.ship ? "Straight Fly" : "Wave Spam");
-        } else if (a.ship && !a.mod && !a.level()) { // you're going somewhere
-            plog::info("PIB: Straight Fly stops, you're not flying level anymore");
-            a.stop();
-            return false;
         }
-        if (a.ship && !a.mod) a.home = std::accumulate(a.at.begin(), a.at.end(), 0.f) / static_cast<float>(a.at.size());
+        // The height to keep if your clicks would crash: the one you were
+        // flying at, or where you are if you're climbing or diving.
+        if (a.ship && !a.mod) a.home = a.level() ? std::accumulate(a.at.begin(), a.at.end(), 0.f) / static_cast<float>(a.at.size()) : p->getPositionY();
         a.mod = false;
         a.wait = -1;
         a.look = 0;
@@ -1069,7 +1072,9 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         look::Engine e(this, p, b.gdHeld, most, a.ship ? kFlyLook : kWaveCheck);
         e.waveGap = 2;
         int d = 0;
-        if (a.ship && e.ok && !wayOn(e, 0)) {
+        // Ship: your click is fine if the mod could still keep the ship level
+        // after it, or if some next click of yours works that isn't too quick.
+        if (a.ship && e.ok && !levelOn(e, 0, !b.gdHeld, false, 2) && e.savable(0, !b.gdHeld, false, kShipNext) != Res::Yes) {
             // This would crash. The mod keeps the ship level instead, if that
             // works: with the button as it still is in the game.
             sim::softDeadline = sim::hardDeadline;
@@ -1126,7 +1131,8 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         if (!takeoverClock()) return;
         look::Engine e(this, p, g_buf[0].gdHeld, kSpamAhead, a.ship ? kFlyLook : kWaveCheck);
         e.waveGap = 2;
-        if (e.ok) {
+        if (e.ok && a.ship) watchShip(e, p);
+        else if (e.ok) {
             // Nearly always it can stay as it is for a few more ticks, and one
             // way on from there shows that. Only when there's none is it time
             // to find the last tick that has one. The soonest go first: that
@@ -1169,11 +1175,34 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         takeoverClockEnd();
     }
 
+    // Ship: you have the button. If there's still a way on in a few ticks, you
+    // keep it. If not, the mod takes over on the last tick from which it can
+    // keep the ship level.
+    void watchShip(look::Engine& e, PlayerObject* p) {
+        auto& a = g_spam;
+        bool const held = g_buf[0].gdHeld;
+        int const last = std::min(kSpamAhead, e.baseEnd);
+        if (last == kSpamAhead && levelOn(e, last, held, true)) { a.look = last; return; }
+        // Can it keep the ship level from now, and for how long still?
+        int d = -1;
+        while (d < last && levelOn(e, d + 1, held, d >= 0)) ++d;
+        if (d > 0) { a.look = d; return; }
+        if (d < 0) return;
+        // It's the last tick for that. Still yours if you get through as you are.
+        if (!sim::overBudget()) if (int const lasts = e.room(0, held); lasts == kSurvived || lasts >= kDropLook) { a.look = 2; return; }
+        a.mod = true;
+        a.look = 0;
+        a.height = a.home;
+        plog::info("PIB: Straight Fly steps in, your clicks would crash here");
+        flyLevel(p, a.home + (a.lucky % 2 ? 1.f : -1.f) * kFlySteps[(a.lucky + 1) / 2]); // on this very tick
+    }
+
     // Ship: stay at the height you were flying at. If something is in the way
     // there, the closest height that gets past it.
-    void flyLevel(PlayerObject* p) {
+    void flyLevel(PlayerObject* p, std::optional<float> height = {}) { // `height` = known to work
         auto& a = g_spam;
-        if (--a.look <= 0) {
+        if (height) { a.height = *height; a.look = kFlyAgain; }
+        else if (--a.look <= 0) {
             if (!takeoverClock()) a.look = 1;
             else {
             a.look = kFlyAgain;
