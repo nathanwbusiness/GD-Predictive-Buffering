@@ -213,7 +213,26 @@ inline Exit exitLevel(float speed, bool mini, bool ceiling, int beat, int early,
     l.objs.push_back(block(wall, l.y, 30, 30));
     return e;
 }
+// A session is many levels. What happened in one may not make the look-ahead slower in the next: Dec 23,
+// v2.7.2, one level could make every wave look about six times as slow until the game was closed, and
+// Wave Spam got 11% through a tight climb instead of 94%. (If one of these fails, those after it in the same
+// run may pass: it's slow already.)
+inline double spamCost() {
+    double us = 0; Pilot p; p.rise = xStep(0.9f); p.jitter = 1; Level l = begin("spam", Mode::Wave); l.free = true; l.floorY = -100000; l.y = 5000; l.ticks = kFlight;
+    float y = l.y; bool up = false; int next = 5; for (int t = 0; t < kFlight + 60; ++t) { if (t == next) { p.beat.push_back(t); up = !up; next += 9; } p.path.push_back(y); y += up ? p.rise : -p.rise; }
+    corridor(l, std::vector<float>(kFlight + 60, l.y), 12 * p.rise, 60, kFlight);
+    for (unsigned i = 0; i < 4; ++i) for (double u : fly(l, p, i, kFlight, true, {{"wave-spam", 1}}).us) us += u;
+    return us;
+}
+
 inline void addTakeovers() {
+    for (auto& kind : ::test::kinds()) add(std::string("lag, later in a session: after a wave level with ") + kind.name, [=](CaseResult& st) {
+        double const before = spamCost();
+        int ran = 0; for (auto& t : g_tests) if (t.name.starts_with(std::string("wave: ") + kind.name)) { CaseResult aside; t.run(aside); ++ran; }
+        ++st.checks; if (!ran) { ++st.failed; st.why.push_back("no such level: this tests nothing"); }
+        double const after = spamCost(); ++st.checks;
+        if (after > before * 1.5) { ++st.failed; ++g_kinds["slower later on"]; st.why.push_back("slower later on: the same spam takes " + std::format("{:.1f}", after / before) + " times as much look-ahead time after this level"); }
+    });
     for (float speed : kSpeeds) for (int mini = 0; mini < 2; ++mini) for (int ceiling = 0; ceiling < 2; ++ceiling) for (int beat : {4, 6, 8, 10}) {
         float const swing = beat * xStep(speed) * (mini ? 2.f : 1.f), space = mini ? 24.f : 20.f;
         if (swing > space - 4) continue; // doesn't fit through the corridor

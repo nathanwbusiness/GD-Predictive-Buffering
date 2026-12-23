@@ -441,4 +441,99 @@ inline void addTests() {
                 sweep(l, st, 150, 250, 12, 16, 2);
             }
         });
+    // Ashley Wave Trials, 79%, Nathan, Dec 23: saws ringed with four cube portals each. Touch one and you're a
+    // cube that falls to its death, so going into a portal isn't getting through. Your press has to take you
+    // up between two rings: pressed too early you hit the first, too late the second.
+    for (auto [n, t, id] : {std::tuple{"cube", Type::CubePortal, 12}, {"robot", Type::RobotPortal, 745}, {"ball", Type::BallPortal, 47}})
+        for (int upside = 0; upside < 2; ++upside) for (int mini = 0; mini < 2; ++mini) for (float speed : kSpeeds) for (int open : {5, 10, 16})
+            add(std::string("portal trap: ") + n + ", " + std::to_string(open) + " ticks to get between them, speed " + std::format("{}", speed) + (mini ? ", mini" : "") + (upside ? ", upside down" : ""), [=](CaseResult& st) {
+                Level l = begin("portal trap", Mode::Wave, speed, mini, upside); l.free = true; l.floorY = -100000; l.y = 5000; l.ticks = 420;
+                float const s = xStep(speed), way = upside ? -1.f : 1.f, steep = mini ? 2.f : 1.f, x0 = 120 * s, y0 = l.y - way * steep * x0;
+                // How far (in height) a ring reaches from its middle, seen along your way up.
+                float const reach = std::max(25 + 45 * steep, 45 + 25 * steep) + (mini ? 3.f : 5.f) * (1 + steep) + open * s * steep;
+                auto ring = [&](float x, float y) {
+                    l.objs.push_back({Type::Hazard, x, y, 44, 44, 88, false, 0, false, false, 22});
+                    for (float side : {-1.f, 1.f}) { Obj p{t, x + side * 35, y, 20, 50, id}; l.objs.push_back(p); p.x = x; p.y = y + side * 35; std::swap(p.w, p.h); l.objs.push_back(p); }
+                };
+                float const near1 = 40 * s, near2 = near1 + 80;
+                ring(x0 + near1, y0 + way * (near1 * steep + reach)); ring(x0 + near2, y0 + way * (near2 * steep - reach));
+                // Spikes under your way kill everything that falls, soon enough for the mod to see it coming.
+                l.objs.push_back({Type::Hazard, x0 + near1 + 1000, y0 + way * (near1 * steep - 2 * open * s * steep - 30), 2000, 20, 8});
+                Oracle o(l); int saved = 0, fine = 0;
+                for (int window : {16, 24}) {
+                    Tester k(l, window, st);
+                    for (int at = 120 - open / 2 - window; at <= 120 + open; ++at) {
+                        o.replay({}, at); if (o.w.dead()) continue; State q; grab(o.w, q);
+                        auto lives = [&](int d) { return o.alone(q, at, d, true, d + 250) == d + 250 && o.w.g->m_player1->m_isDart; };
+                        bool const now = lives(0); bool later = false; for (int d = 1; d <= window && !later && !now; ++d) later = lives(d);
+                        if (!now && (!later || (o.alone(q, at, 0, true, 60) == 60 && o.w.g->m_player1->m_isDart))) continue; // Nathan: what's within 60 ticks counts
+                        forget(); auto r = k.play({{at, true}}, l.ticks); k.inputs(r, 0, l.ticks); ++st.checks;
+                        if (now) { ++fine; if (r.sent.empty() || r.sent[0].tick != at) k.fail("held for nothing", "press " + std::to_string(at) + " gets between them, sent " + (r.sent.empty() ? "never" : std::to_string(r.sent[0].tick)) + (r.died >= 0 ? ", crash on tick " + std::to_string(r.died) : "")); }
+                        else if (r.died < 0) ++saved;
+                        else k.fail("into the trap", "press " + std::to_string(at) + " sent " + (r.sent.empty() ? "never" : std::to_string(r.sent[0].tick)) + ", crash on tick " + std::to_string(r.died) + ", a later tick in the window gets between them");
+                    }
+                }
+                ++st.checks; if (!fine || (!saved && !st.failed)) { ++st.failed; st.why.push_back(std::to_string(fine) + " fine, nothing to save: this tests nothing"); }
+            });
+    // The real spot, from the level: upside down, so letting go rises and a press dives between two rings.
+    for (int window : {16, 24}) add("portal trap: Ashley Wave Trials at 79%, window " + std::to_string(window), [=](CaseResult& st) {
+        Level l = begin("Ashley 79%", Mode::Wave, 1.6f, false, true); l.portalY = 240; l.y = 167.2f; l.ticks = 420;
+        float const from = 533.2f;
+        auto saw = [&](float x, float y) { l.objs.push_back({Type::Hazard, x - from, y, 44, 44, 1705, false, 0, false, false, 32.3f}); };
+        for (auto [x, y] : {std::pair{645.f, 165.f}, {765, 285}, {885, 165}, {1005, 285}, {1109, 161}, {1215, 285}}) {
+            saw(x, y);
+            for (auto [dx, dy, rot] : {std::tuple{-30.f, 0.f, -180.f}, {30, 0, 0}, {0, 30, -90}, {0, -30, -270}}) l.objs.push_back({Type::CubePortal, x - from + dx, y + dy, 34, 86, 12, false, rot});
+        }
+        for (auto [x, y] : {std::pair{525.f, 375.f}, {645, 75}, {765, 375}, {885, 75}, {1005, 375}, {1109, 71}, {1215, 375}}) saw(x, y);
+        Oracle o(l); float const step = xStep(1.6f); int fine = 0, saved = 0;
+        // A press is right if you're still a wave past the second ring, with some let-go between.
+        auto good = [&](int at) {
+            for (int off = at + 8; off < at + 90; ++off) {
+                State q; o.replay({{at, true}}, off); if (o.w.dead() || !o.w.g->m_player1->m_isDart) return false;
+                grab(o.w, q); int const need = static_cast<int>((880 - from) / step) - off;
+                if (o.alone(q, off, 0, false, need) == need && o.w.g->m_player1->m_isDart) return true;
+            }
+            return false;
+        };
+        Tester k(l, window, st);
+        for (int at = static_cast<int>((612 - from) / step); at <= (662 - from) / step; ++at) {
+            bool const now = good(at); int later = 0; for (int d = 1; d <= window && !later && !now; ++d) if (good(at + d)) later = d;
+            if (!now && !later) continue;
+            forget(); auto r = k.play({{at, true}}, at + window + 3); k.inputs(r, 0, l.ticks); ++st.checks;
+            int const sent = r.sent.empty() ? -1 : r.sent[0].tick; std::string const what = "press " + std::to_string(at) + " (x " + std::format("{:.1f}", from + at * step) + ") sent " + std::to_string(sent);
+            if (now) { ++fine; if (sent != at) k.fail("held for nothing", what + ", it gets between them as pressed"); }
+            else if (sent >= 0 && good(sent)) ++saved;
+            else k.fail("into the trap", what + ", " + std::to_string(at + later) + " gets between them");
+        }
+        ++st.checks; if (!fine || (!saved && !st.failed)) { ++st.failed; st.why.push_back(std::to_string(fine) + " fine, nothing to save: this tests nothing"); }
+    });
+    // Portals you're meant to take, also several of the same kind close together. Going in is getting through.
+    for (auto [n, t, id] : {std::tuple{"cube", Type::CubePortal, 12}, {"ship", Type::ShipPortal, 13}, {"robot", Type::RobotPortal, 745}, {"ball", Type::BallPortal, 47}, {"ufo", Type::UfoPortal, 111}})
+        for (std::string how : {"one", "two in a row, 100 apart", "two in a row, 200 apart", "three in a row, 150 apart", "two stacked"})
+            for (float speed : {0.9f, 1.1f, 1.6f}) for (int mini = 0; mini < 2; ++mini)
+            add(std::string("portal you're meant to take: ") + n + ", " + how + ", speed " + std::format("{}", speed) + (mini ? ", mini" : ""), [=](CaseResult& st) {
+                Level l = begin("meant portal", Mode::Wave, speed, mini); l.ticks = 520;
+                float const s = xStep(speed), steep = mini ? 2.f : 1.f; int const T = 60;
+                l.y = 130 + T * s * steep; if (l.y > 370) l.y = 370;
+                float const low = l.y - T * s * steep, x0 = T * s, ahead = 60 / steep, wall = x0 + ahead, mid = low + ahead * steep;
+                // A wall with an opening; the portal stands right behind it.
+                float const gap = 24 + 8 * s * steep;
+                l.objs.push_back({Type::Hazard, wall, mid + gap + 150, 20, 300, 8}); l.objs.push_back({Type::Hazard, wall, mid - gap - 150, 20, 300, 8});
+                auto portal = [&](float dx, float y) { l.objs.push_back({t, wall + 40 + dx, y, 34, 86, id}); };
+                if (how == "two stacked") { portal(0, mid + 50); portal(0, mid - 50); }
+                else for (int i = 0, many = how[0] == 'o' ? 1 : how[1] == 'h' ? 3 : 2; i < many; ++i) portal(i * (how.contains("100") ? 100.f : how.contains("200") ? 200.f : 150.f), mid);
+                Oracle o(l); int saved = 0, fine = 0; Tester k(l, 16, st);
+                for (int at = T - 30; at <= T + 20; ++at) {
+                    o.replay({}, at); if (o.w.dead()) continue; State q; grab(o.w, q);
+                    auto lives = [&](int d) { return o.alone(q, at, d, true, d + 300) == d + 300 && !o.w.g->m_player1->m_isDart; };
+                    bool const now = lives(0); bool later = false; for (int d = 1; d <= 16 && !later && !now; ++d) later = lives(d);
+                    if (!now && (!later || o.alone(q, at, 0, true, 60) == 60)) continue; // Nathan: what's within 60 ticks counts
+                    forget(); auto r = k.play({{at, true}}, l.ticks); k.inputs(r, 0, l.ticks); ++st.checks;
+                    std::string const what = "press " + std::to_string(at) + " sent " + (r.sent.empty() ? "never" : std::to_string(r.sent[0].tick)) + (r.died >= 0 ? ", crash on tick " + std::to_string(r.died) : "");
+                    if (now) { ++fine; if (r.sent.empty() || r.sent[0].tick != at) k.fail("held for nothing", what + ", it goes into the portal as pressed"); }
+                    else if (r.died < 0) ++saved;
+                    else k.fail("not saved", what + ", a later tick in the window goes into the portal");
+                }
+                ++st.checks; if (!fine || (!saved && !st.failed)) { ++st.failed; st.why.push_back(std::to_string(fine) + " fine, nothing to save: this tests nothing"); }
+            });
 }
