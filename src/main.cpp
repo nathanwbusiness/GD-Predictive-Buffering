@@ -208,7 +208,7 @@ namespace {
     std::string g_curUpd;      // player updates during the current tick
     GJBaseGameLayer* g_settingsLogged = nullptr;
     long long g_frameUsedUs = 0; // re-check look-ahead spent this frame
-    long long g_takeoverUs = 0;  // the same for Wave Spam and Straight Fly
+    long long g_takeoverUs = 0;  // spent by Wave Spam and Straight Fly lately, see kSpamTickUs
     std::string g_lastWhy;       // debug: the last decision
 
     // Your own clicks (when you made them, not when the mod sent them), for
@@ -264,7 +264,7 @@ namespace {
     constexpr int kSpamShift = 3;      // your rhythm, started a bit sooner or later
     constexpr int kSpamAgain = 8;      // nothing to do for a while: look again after this
     constexpr int kSpamAhead = 5;      // your button is fine for now if it can stay this long; then looks again
-    constexpr long long kSpamFrameUs = 2000; // all looks in one frame together (Nathan: 5 ms each tick was extremely laggy)
+    constexpr long long kSpamLookUs = 800, kSpamTickUs = 200; // time to look: this much at most, and it comes back this much a tick (Nathan: 5 ms each tick was extremely laggy)
     constexpr int kFlyRhythm = 28;     // ship: taps up to this far apart
     constexpr float kFlyRange = 24.f;  // ship: flying level = no more up and down than this over those inputs (30 is a block)
     constexpr float kFlyDrift = 8.f;   // and no further than this from the first of them to the last: more is climbing or diving
@@ -281,6 +281,7 @@ namespace {
         int flipped = 0;       // when the button last changed in the game
         int wait = -1;         // ticks until it changes, -1 = not worked out
         int look = 0;          // ticks until the mod looks again, when no change is needed
+        bool close = false;    // the last look found no way on a few ticks later
         int lucky = 0;         // ship: which of the heights worked last, tried first
         void stop() { *this = AutoSpam{}; }
         // One of your inputs. True once it's a spam.
@@ -942,7 +943,13 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         auto& a = g_spam;
         if (d < 0 || d > e.baseEnd || sim::overBudget()) return false;
         bool const target = !g_buf[0].gdHeld;
-        if (!a.ship) return e.beat(d, target, a.gap, a.gap, kSpamBeatLook) > 0 || e.savable(d, target) == Res::Yes;
+        if (!a.ship) {
+            // Your own rhythm first, then an even one, then any clicks.
+            size_t const n = a.mine.size();
+            int const one = n < 3 ? a.gap : a.mine[n - 1] - a.mine[n - 2], two = n < 3 ? a.gap : a.mine[n - 2] - a.mine[n - 3];
+            return e.rhythm(d, target, one, two, kSpamBeatLook) > 0 || e.rhythm(d, target, two, one, kSpamBeatLook) > 0
+                || e.beat(d, target, a.gap, a.gap, kSpamBeatLook) > 0 || e.savable(d, target) == Res::Yes;
+        }
         auto lasts = [&](int k) { // 0 = the height you fly at, then a step up, a step down, ...
             float const y = a.home + kFlyStep * static_cast<float>(k % 2 ? (k + 1) / 2 : -k / 2);
             return e.fly(d, target, y, 0, kFlyLook) >= kFlyLook;
@@ -954,10 +961,10 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         return e.savable(d, target) == Res::Yes; // not only level ones
     }
 
-    // Starts the clock for one look, or false if this frame's time is spent.
+    // Starts the clock for one look, or false if there's no time to spend yet.
     bool takeoverClock() {
-        long long const left = kSpamFrameUs - g_takeoverUs;
-        if (left < kSpamFrameUs / 10) return false;
+        long long const left = kSpamLookUs - g_takeoverUs;
+        if (left < kSpamTickUs) return false;
         sim::startClock(left * 3 / 4, left);
         return true;
     }
@@ -1051,11 +1058,13 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             // there's no way on takes the longest to find out.
             int const last = std::min(kSpamAhead, e.baseEnd);
             int d = -1;
-            if (last == kSpamAhead && wayOn(e, last)) d = last;
+            if (!a.close && last == kSpamAhead && wayOn(e, last)) d = last;
             else while (d < last && wayOn(e, d + 1)) ++d;
-            if (d == kSpamAhead) a.look = kSpamAhead;                        // from there it still has this way on
-            else if (d > 0 && sim::overBudget()) a.look = d;                // not sure about later: look again then
-            else if (d >= 0) { a.look = 0; a.wait = d; }
+            bool const unsure = sim::overBudget();
+            a.close = !a.ship && d != kSpamAhead; // then don't start with the last one again
+            if (d == kSpamAhead) a.look = kSpamAhead;   // from there it still has this way on
+            else if (d > 0 && unsure) a.look = d;       // not sure about later: look again then
+            else if (d >= 0 && (!unsure || a.ship)) { a.look = 0; a.wait = d; }
         }
         takeoverClockEnd();
     }
@@ -1620,9 +1629,9 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             // short, and then the next one comes too late (testing thread).
             int steady = 0;
             if (best > 0 && usual == 0 && room0 <= kFastRhythm)
-                for (int g = kNextSoonestFast; g <= kFastRhythm; ++g)
+                for (int g = e.waveGap; g <= kFastRhythm; ++g)
                     for (int uneven : {0, 2, -2, 4, -4}) // it can climb or drop
-                        if (steady < kSteadyGaps && g - uneven / 2 > 1) steady += e.rhythm(0, target, g + uneven / 2, g - uneven / 2, kSteadyLook) > 0;
+                        if (steady < kSteadyGaps && g - std::abs(uneven) / 2 >= e.waveGap) steady += e.rhythm(0, target, g + uneven / 2, g - uneven / 2, kSteadyLook) > 0;
             if (steady >= kSteadyGaps) return done(0, WaveSent, "a steady spam gets through from here");
             if (best > 0 && cb >= c0 + kNextGain)
                 return done(best, WaveFew, fmt::format("from now only {} ticks work for your next click, from then on {}{} (crash in {} without one)",
@@ -1987,6 +1996,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             g_stats.steps[fmt::format("{} x dt {:.4f}{}", g_updatesSinceCmd, g_lastDt, isHalfTick ? " half" : "")]++;
             g_updatesSinceCmd = 0;
         }
+        g_takeoverUs = std::max(0LL, g_takeoverUs - kSpamTickUs);
         for (int idx = 0; idx < 2; ++idx) {
             auto& b = g_buf[idx];
             auto* p = playerFor(idx);
@@ -2014,7 +2024,6 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         if (isLastTick) {
             drawDebugGraph();
             g_frameUsedUs = 0; // a new frame starts
-            g_takeoverUs = 0;
         }
         g_inOurCmd = false;
         g_inOrigCmd = true;
