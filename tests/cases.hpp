@@ -378,8 +378,9 @@ inline void addTests() {
         return l; }, 36, 70, 400, 24, 64);
     // Nathan's interview, Dec 23. A wall with a hole in it, `lead` ticks up the diagonal from where you
     // should press, and a diagonal tunnel behind it. Pressed early you hit the wall above the hole.
-    for (int upside = 0; upside < 2; ++upside) for (int mini = 0; mini < 2; ++mini) for (float speed : {0.7f, 0.9f, 1.1f, 1.3f, 1.6f}) for (int lead : {12, 30, 90}) for (int window : {8, 16, 40})
-        add("interview, wave through a hole: " + std::to_string(lead) + " ticks ahead, speed " + std::format("{}", speed) + (mini ? ", mini" : "") + (upside ? ", upside down" : "") + ", window " + std::to_string(window), [=](CaseResult& st) {
+    // Longest Wave Wait (Nathan, Dec 23) sets how long: at its default, and turned up to the whole Buffer Window.
+    for (bool longWaits : {false, true}) for (int upside = 0; upside < 2; ++upside) for (int mini = 0; mini < 2; ++mini) for (float speed : {0.7f, 0.9f, 1.1f, 1.3f, 1.6f}) for (int lead : {12, 30, 90}) for (int window : {8, 16, 40})
+        add("interview, wave through a hole: " + std::to_string(lead) + " ticks ahead, speed " + std::format("{}", speed) + (mini ? ", mini" : "") + (upside ? ", upside down" : "") + ", window " + std::to_string(window) + (longWaits ? ", long waits" : ""), [=](CaseResult& st) {
             Level l = begin("hole", Mode::Wave, speed, mini, upside); l.free = true; l.ticks = 330; l.floorY = 90;
             float s = xStep(speed), way = upside ? -1.f : 1.f, steep = mini ? 2.f : 1.f, x0 = 70 * s;
             l.y = 2000; float y0 = l.y - way * steep * x0, half = steep * 5 * s + 12;
@@ -387,7 +388,7 @@ inline void addTests() {
                 float x = x0 + lead * s + 10.f * i, y = y0 + way * steep * (x - x0), tall = i ? 100.f : 900.f;
                 for (float side : {-1.f, 1.f}) l.objs.push_back({Type::Hazard, x, y + side * (half + tall / 2), 10, tall, 8});
             }
-            Oracle o(l); Tester k(l, window, st); int through = 0, saved = 0;
+            Oracle o(l); Tester k(l, window, st); if (longWaits) k.with = {{"wave-wait", window}}; int through = 0, saved = 0;
             for (int t = 70 - std::min(window + 4, 44); t <= 76; ++t) {
                 auto r = k.play({{t, true}}, l.ticks); k.inputs(r, 0, l.ticks); k.decisions(r, o);
                 o.replay({}, t); State at; grab(o.w, at);
@@ -397,11 +398,12 @@ inline void addTests() {
         });
     // Ashley Wave Trials 2, right at the start: hold the press and you hit a saw 42 ticks later, press about 10
     // ticks later and you pass under it. "Delay about 10 ticks: hold-through that works wins."
-    add("interview, wave under the first saw", [](CaseResult& st) {
+    // That is longer than the default Longest Wave Wait (8), so with that turned up.
+    add("interview, wave under the first saw, long waits", [](CaseResult& st) {
         Level l = begin("first saw", Mode::Wave, 0.7f); l.free = true; l.ticks = 300; l.floorY = 90;
         float s = xStep(0.7f); int const at112 = static_cast<int>(std::lround(112 / s)); l.y = 127 + at112 * s;
         l.objs.push_back({Type::Hazard, 165, 174, 14, 14, 88, false, 0, false, false, 7});
-        Oracle o(l); Tester k(l, 16, st); int saved = 0;
+        Oracle o(l); Tester k(l, 16, st); k.with = {{"wave-wait", 16}}; int saved = 0;
         for (int t = at112 - 3; t <= at112 + 3; ++t) {
             auto r = k.play({{t, true}}, l.ticks); k.inputs(r, 0, l.ticks); k.decisions(r, o);
             o.replay({}, t); State at; grab(o.w, at); ++st.checks;
@@ -434,8 +436,9 @@ inline void addTests() {
         });
     // Nathan, Dec 23: the wave lets go one tick before a gravity portal and misses it. You hold your way
     // up a diagonal tunnel with a portal in it. Let go in the portal and you keep going up, before it you drop.
-    for (int upside = 0; upside < 2; ++upside) for (int mini = 0; mini < 2; ++mini) for (float speed : {0.9f, 1.1f, 1.3f}) for (float rot : {0.f, 45.f, -45.f, 30.f, -60.f})
-        add("wave into a gravity portal: turned " + std::to_string(static_cast<int>(rot)) + ", speed " + std::format("{}", speed) + (mini ? ", mini" : "") + (upside ? ", upside down" : ""), [=](CaseResult& st) {
+    // Before the portal it must wait as long as it takes. After it, as long as Longest Wave Wait says: 8, or turned up.
+    for (bool longWaits : {false, true}) for (int upside = 0; upside < 2; ++upside) for (int mini = 0; mini < 2; ++mini) for (float speed : {0.9f, 1.1f, 1.3f}) for (float rot : {0.f, 45.f, -45.f, 30.f, -60.f})
+        add("wave into a gravity portal: turned " + std::to_string(static_cast<int>(rot)) + ", speed " + std::format("{}", speed) + (mini ? ", mini" : "") + (upside ? ", upside down" : "") + (longWaits ? ", long waits" : ""), [=](CaseResult& st) {
             Level l = begin("tunnel", Mode::Wave, speed, mini, upside); l.free = true; l.ticks = 260; l.y = upside ? 900 : 200; l.floorY = 90;
             float s = xStep(speed), way = upside ? -1.f : 1.f, steep = mini ? 2.f : 1.f, x0 = 20 * s, y0 = l.y - way * steep * x0, wide = mini ? 20.f : 28.f;
             float at80 = 80, turn = rot;
@@ -445,13 +448,14 @@ inline void addTests() {
             }
             for (float x = x0 + 60; x < 235 * s; x += 10) for (float side : {-1.f, 1.f}) l.objs.push_back(block(x + side * wide, y0 + way * steep * (x - x0), 10, 10 * steep));
             float px = at80 * s; Obj p{upside ? Type::NormalGravityPortal : Type::InverseGravityPortal, px, y0 + way * steep * (px - x0), 25, 75, upside ? 10 : 11}; p.rot = way * turn; l.objs.push_back(p);
-            Oracle o(l); Tester k(l, 16, st); int saved = 0, fine = 0;
+            Oracle o(l); Tester k(l, 16, st); if (longWaits) k.with = {{"wave-wait", 16}}; int saved = 0, fine = 0;
             for (int t = 40; t <= 100; ++t) {
                 std::vector<Click> clicks{{20, true}, {t, false}};
                 auto r = k.play(clicks, l.ticks); k.inputs(r, 0, l.ticks); k.decisions(r, o);
                 o.replay({{20, true}}, t); if (o.w.dead()) continue; State at; grab(o.w, at);
                 auto lives = [&](int d) { return o.alone(at, t, d, false, l.ticks - t) == l.ticks - t; };
-                bool now = lives(0), later = false; for (int d = 1; d <= 16; ++d) later |= lives(d);
+                bool now = lives(0), later = false; int const most = longWaits || at.d.m_isUpsideDown == (upside > 0) ? 16 : 8;
+                for (int d = 1; d <= most; ++d) later |= lives(d);
                 fine += now; ++st.checks;
                 if (now && r.died >= 0) k.fail("made worse", "release " + std::to_string(t) + " lives without the mod, dies with it");
                 if (!now && later) { if (r.died < 0) ++saved; else k.fail("not saved", "release " + std::to_string(t) + " dies, a later tick in the window lives"); }

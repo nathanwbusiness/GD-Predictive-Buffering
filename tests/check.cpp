@@ -46,7 +46,7 @@ namespace test {
     inline std::map<std::string, long long> g_set; // -set
     inline std::map<std::string, long long> defaults(int window, bool on = true) {
         std::map<std::string, long long> s{{"enabled", on}, {"debug-graph", 0}, {"buffer-window", window}, {"verbose-log", 0}, {"wave-spam", 0}, {"ship-straight-fly", 0},
-            {"wave-click-limit", 8}, {"limit-all-modes", 0}, {"hold-through", 1}, {"far-gap", 60}, {"spam-first-click", 1}, {"remember-clicks", 1}, {"shift-fast-spam", 0},
+            {"wave-click-limit", 8}, {"limit-all-modes", 0}, {"hold-through", 1}, {"far-gap", 60}, {"spam-first-click", 1}, {"remember-clicks", 1}, {"wave-wait", 8}, {"shift-fast-spam", 0},
             {"unsure-delay", 2}, {"find-cases", 1}};
         for (auto& [k, v] : g_set) s[k] = v;
         return s;
@@ -306,20 +306,22 @@ namespace test {
         //    waits for a tick that has one (3).
         static constexpr int kGapNear = 60, kGapEdge = 4, kFarWait = 4;
         void waveRules(Oracle& o, State const& s, int t, bool down, int wait, std::string const& what, bool slow, std::function<bool()> const& survives) {
+            // Nathan, Dec 23: how long a wave input may wait is a setting, Longest Wave Wait. Only a wait that long is asked for.
+            int const most = std::min<int>(window, static_cast<int>(testgame::settings["wave-wait"]));
             int crash = o.alone(s, t, 0, down, Oracle::kSafe);
             if (crash >= Oracle::kSafe) return;
             auto through = [&](int d) { return o.alone(s, t, d, down, d + Oracle::kSafe) >= d + Oracle::kSafe; };
             int first = -1; for (int d = 1; d <= window && first < 0; ++d) if (through(d)) first = d;
             ++st.checks;
             if (crash <= kGapNear - kGapEdge) {
-                if (first > 0) {
+                if (first > 0 && first <= most) {
                     if (through(wait)) return;
                     if (slow) { ++st.late; return; }
                     if (survives()) return;
                     return fail("not straight through", what + ": crashes in " + std::to_string(crash) + ", " + std::to_string(first) + " ticks later gets straight through");
                 }
                 if (o.fixable(s, t, wait, down) != Can::No && (wait == 0 ? o.savable(s, t, 0, down) != Can::Yes || o.fixable(s, t, 0, down) == Can::Yes : true)) return;
-                for (int d = 1; d <= window; ++d) if (o.fixable(s, t, d, down) == Can::Yes) {
+                for (int d = 1; d <= most; ++d) if (o.fixable(s, t, d, down) == Can::Yes) {
                     if (slow) { ++st.late; return; }
                     if (survives()) return;
                     return fail("counts on a micro click", what + ": only clicks shorter than 8 ticks save you, " + std::to_string(d) + " ticks later you don't need them");
