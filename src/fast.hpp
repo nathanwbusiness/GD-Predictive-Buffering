@@ -691,9 +691,14 @@ namespace fast {
 #endif
         return l.calm && std::abs(l.x - mine.x) < 0.002f && std::abs(l.y - mine.y) < 0.004f && std::abs(l.yv - mine.yv) < 0.0025 &&
             std::abs(l.boost - mine.boost) < 1e-4 && l.up == mine.up && l.ring == mine.ring && std::abs(l.flipT - mine.flipT) < 1e-6 && l.jump == mine.jump && (l.rising == mine.rising || l.mode == Dart) &&
-            l.ground == mine.ground && l.touching == mine.touching && (l.accel == mine.accel || l.mode == Dart) && l.pad == mine.pad && l.hk == mine.hk &&
+            l.ground == mine.ground && (l.touching == mine.touching || l.mode == Dart) && (l.accel == mine.accel || l.mode == Dart) && l.pad == mine.pad && l.hk == mine.hk &&
             l.stJump == mine.stJump && std::abs(l.time - mine.time) < 1e-6 && l.clear == mine.clear;
     }
+    // A new level: one odd case doesn't slow down the whole session.
+    inline void forget() {
+        for (int m = 0; m < kModes; ++m) { off[m] = false; checked[m] = differed[m] = 0; }
+    }
+
     inline void judge(Lite const& was, Lite const& mine, bool alive, bool died) {
         auto m = was.mode;
         ++checked[m];

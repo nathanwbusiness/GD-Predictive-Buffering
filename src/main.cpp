@@ -838,6 +838,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             for (auto& b : g_buf) b = Buf{};
             look::releaseSnaps();
             sim::destroy();
+            sim::portalsOf = nullptr;
             g_layer = this;
         }
     }
@@ -2005,6 +2006,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         g_inOurCmd = true;
         if (g_settingsLogged != this) {
             g_settingsLogged = this;
+            fast::forget();
             g_momentsSeen.clear();
             // v2.1.54: always stamps the version and the level, so a log says what produced it.
             plog::info("PIB version {}; level \"{}\"; debug graph {}, verbose log {}", Mod::get()->getVersion().toVString(),

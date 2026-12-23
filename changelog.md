@@ -1,3 +1,7 @@
+# v2.7.3
+- **Fixed: portals used as traps.** Some levels put rings of green cube portals around saws that a wave has to steer between (Ashley Wave Trials 2 at 79%). The mod counted turning into a cube there as getting through, and could even move a good click into the next ring. Now such a portal counts as a crash while you're a wave.
+- Fixed: one harmless difference could make the look-ahead slow for the rest of the session. It now also starts fresh in every level.
+
 # v2.7.2
 - **Fixed: sliding along blocks in wave.** The mod didn't know the invisible D blocks that let the wave slide, so it thought you'd die on every such floor and sent early clicks right away. Now they wait until you're past the spike (the one-block tunnel at 19% in Ashley Wave Trials 2). The H, J, S and gravity letter blocks are known now too.
 - **Wave Spam** follows tight corridors that climb or drop, instead of giving up in them.

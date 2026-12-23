@@ -560,6 +560,53 @@ namespace sim {
 
     // The hidden player goes through a portal. The same player functions the
     // game calls, without its effects, sounds, camera and level changes.
+    // Some levels use portals as traps: rings of green cube portals around
+    // saws that a wave has to steer between (Ashley Wave Trials 2 at 79%).
+    // You can go on living as a cube there, but you can't steer anymore. A
+    // portal you're meant to take isn't followed by another one to the same
+    // mode a few blocks on, unless a portal to some other mode lies between.
+    struct ModePortal { float x; GameObjectType type; };
+    inline std::vector<ModePortal> modePortals; // the level's, from left to right
+    inline GJBaseGameLayer* portalsOf = nullptr;
+    inline unsigned portalsAt = 0;              // how many objects the level had
+    inline constexpr float kTrapNear = 90.f, kTrapFar = 360.f;
+
+    inline bool isModePortal(GameObjectType t) {
+        switch (t) {
+            case GameObjectType::ShipPortal: case GameObjectType::CubePortal: case GameObjectType::BallPortal: case GameObjectType::UfoPortal:
+            case GameObjectType::WavePortal: case GameObjectType::RobotPortal: case GameObjectType::SpiderPortal: case GameObjectType::SwingPortal: return true;
+            default: return false;
+        }
+    }
+
+    inline void findModePortals() {
+        unsigned const n = owner->m_objects ? owner->m_objects->count() : 0;
+        if (portalsOf == owner && portalsAt == n) return;
+        portalsOf = owner;
+        portalsAt = n;
+        modePortals.clear();
+        for (unsigned i = 0; i < n; ++i) {
+            auto* o = static_cast<GameObject*>(owner->m_objects->objectAtIndex(i));
+            if (o && isModePortal(o->m_objectType)) modePortals.push_back({o->getStartPos().x, o->m_objectType});
+        }
+        std::sort(modePortals.begin(), modePortals.end(), [](auto& a, auto& b) { return a.x < b.x; });
+    }
+
+    inline bool isTrap(EffectGameObject* o) {
+        findModePortals();
+        float const x = o->getStartPos().x;
+        auto const here = std::lower_bound(modePortals.begin(), modePortals.end(), x, [](auto& a, float v) { return a.x < v; }) - modePortals.begin();
+        auto another = [&](std::ptrdiff_t i, int step) {
+            for (; i >= 0 && i < std::ssize(modePortals); i += step) {
+                float const away = std::abs(modePortals[i].x - x);
+                if (away > kTrapFar || modePortals[i].type != o->m_objectType) return false;
+                if (away >= kTrapNear) return true;
+            }
+            return false;
+        };
+        return another(here, 1) || another(here - 1, -1);
+    }
+
     inline void usePortal(EffectGameObject* o) {
         auto* p = player;
         bool dual = owner->m_gameState.m_isDualMode;
@@ -589,6 +636,11 @@ namespace sim {
             default:
                 // In dual the floor and ceiling depend on both players.
                 if (dual) { unknown = true; break; }
+                if (p->m_isDart && type != GameObjectType::WavePortal && isTrap(o)) {
+                    if (!died) { killer = o; deathPos = p->getPosition(); deathHow = "a trap portal"; }
+                    died = true;
+                    break;
+                }
                 if (type == GameObjectType::WavePortal) enteredWave = true;
                 enterMode(o, type);
                 p->m_lastPortalPos = o->getPosition();
