@@ -361,7 +361,7 @@ namespace fast {
             } else {
                 yv = rounded(l.dx * f * (l.jump ? 1.0 : -1.0));
             }
-            if (l.jump) l.touching = false;
+            if (l.jump && l.mode != Dart) l.touching = false; // the game leaves it be in wave (0x4eac84)
             if (l.mode != Dart) {
                 double a = l.up ? -8.f / big : mini * -8.f / big, b = l.up ? mini * 8.f / big : 8.f / big;
                 if (yv < a) yv = rounded(a);

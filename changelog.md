@@ -1,3 +1,9 @@
+# v2.6.0
+- Micro clicks now go by how long the click lasts. When the mod checks if you can still be saved, a click you'd have to hold for less than 50 ms (12 ticks) and let go again doesn't count, in every mode and behind portals. It was 17 ms. In a fast wave spam it's 25 ms, and robot is left out, because a quick tap there is a low jump.
+- If only such a quick click could still save you, the mod still goes for that chance.
+- Fixed: the faster look-ahead could switch itself off in wave after a harmless difference.
+- Deaths are now also logged with Verbose Log on.
+
 # v2.5.3
 - The mod no longer counts on a micro click from you to realign. Wave: when it checks how much room your next click has, clicks sooner than 54 ms from now don't count (it was 25 ms). In a spam with a click every 75 ms or faster it stays 25 ms, because there the next click really is coming. In the other modes, a way out only counts if its clicks are at least 17 ms apart (it was 4 ms).
 - Wave: an input that waits for a way through goes one tick past the first tick that works, if the next two are as good and the wait is short, so you don't skim the wall.

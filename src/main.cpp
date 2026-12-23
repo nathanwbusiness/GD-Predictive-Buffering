@@ -1018,6 +1018,18 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 return startRecheck(idx, true, window, yellow >= 0 ? yellow : d);
             }
         }
+        // Dead whatever you do, unless you make a very quick click: better
+        // that chance than none. It only counts when there's nothing else.
+        e.allowQuickClicks();
+        for (int d = 0; d <= maxD && !sim::overBudget(); ++d) {
+            int fire = tap ? -1 : e.orbFireTick(d, window);
+            Res r = e.savable(d, true, tap, fire >= 0 ? fire : INT_MIN);
+            if (r == Res::Unknown) break;
+            if (r != Res::Yes) continue;
+            note(fmt::format("{} press {}: only a click shorter than {} ticks after it can still save you", modeName(p),
+                d ? fmt::format("held {} tick(s)", d) : std::string("sent now"), look::Engine::kMinPress));
+            return go(d, fire);
+        }
         if (yellow > 0) {
             note(fmt::format("{} press held {} tick(s): no tick in the window survives, a click there changes nothing",
                 modeName(p), yellow));
@@ -1113,6 +1125,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
     // longer just because it goes through a portal into one. So a wait that
     // leaves you with no way out is dropped if your own timing has one.
     WavePick pickWave(look::Engine& e, bool target, int usual, int window) {
+        if (usual > 0 && usual <= kFastRhythm) e.minPress = look::Engine::kMinPressFast;
         WavePick w = pickWaveTick(e, target, usual, window);
         if (w.at <= 0) return w;
         int const look = std::exchange(e.horizon, kWaveCheck);
