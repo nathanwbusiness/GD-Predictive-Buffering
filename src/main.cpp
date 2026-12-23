@@ -401,6 +401,7 @@ namespace {
     // Let Go for You (off by default, Nathan): you hold in wave and that would
     // crash. The mod lets go on the last tick that still gets you away.
     constexpr int kLetGoLook = 16;    // it looks this many ticks ahead for a crash
+    constexpr int kLetGoNext = 48;    // it waits longer if your next click could still save you after it, for this many ticks
     constexpr int kLetGoLasts = 24;   // letting go must last this long to be a way out; if nothing does, what lasts longest
 
     // ---- situations worth asking about ------------------------------------------
@@ -1030,7 +1031,7 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         }
         bool const caughtUp = std::exchange(b.rescued, false) && !down; // the mod had let go for you, now you did
         if (idx == 0 && takeoverInput(p)) return;
-        if (caughtUp) return;
+        if (caughtUp) { g_clicks.add(g_tick, p->getPositionX(), false, stateOf(p)); return; } // still part of your rhythm
         if (b.pending) {
             if (b.target == down) return; // already on its way
             if (b.target && !down) {
@@ -1067,17 +1068,23 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         struct End { ~End() { takeoverClockEnd(); } } end;
         look::Engine e(this, p, true, kLetGoLook, kLetGoLasts);
         if (!e.ok) return false;
-        if (e.baseDeath > kLetGoLook) { b.holdOkUntil = g_tick + kLetGoLook / 2; return false; }
+        if (e.baseDeath > kLetGoLook) return false;
         int const crash = e.baseDeath;
         int best = -1, lasts = crash;
-        for (int d = crash; d >= 0; --d) {
+        bool away = false;
+        for (int d = crash; d >= 0 && !away; --d) {
             int const r = e.room(d, false);
             if (r < 0) break; // out of time
-            if (r == kSurvived || r >= kLetGoLasts) { best = d; break; }
-            if (d + r > lasts) { lasts = d + r; best = d; }
+            away = r == kSurvived || r >= kLetGoLasts;
+            if (away || d + r > lasts) { lasts = d + r; best = d; }
         }
+        if (away && best > 0) return false;
+        // Letting go later doesn't last, but if your next click can still save
+        // you after it, holding on is fine.
+        e.horizon = kLetGoNext;
+        for (int d = 1; d <= crash && !sim::overBudget(); ++d) if (e.savable(d, false) == Res::Yes) return false;
         if (best < 0) return false; // letting go doesn't help
-        if (best > 0) { b.holdOkUntil = g_tick + std::max(1, best / 2); return false; }
+        if (best > 0 && (sim::overBudget() || e.savable(0, false) != Res::Yes)) return false;
         note(fmt::format("wave: the mod lets go for you, holding on would crash in {} ticks", crash));
         setGame(false, idx);
         b.changedThisTick = true;
@@ -1441,8 +1448,9 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         else ++t.sentNow;
     }
 
+    static int stateOf(PlayerObject* p) { return static_cast<int>(std::lround(p->m_playerSpeed * 100)) * 4 + (p->m_vehicleSize < 1.f ? 2 : 0) + (p->m_isUpsideDown ? 1 : 0); }
     void decideInner(int idx, PlayerObject* p, bool target) {
-        int const state = static_cast<int>(std::lround(p->m_playerSpeed * 100)) * 4 + (p->m_vehicleSize < 1.f ? 2 : 0) + (p->m_isUpsideDown ? 1 : 0);
+        int const state = stateOf(p);
         if (target) {
             g_clicks.add(g_tick, p->getPositionX(), true, state);
             if (p->m_isDart && !onDashOrb(p)) return decideWave(idx, p, true);

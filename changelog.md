@@ -1,3 +1,6 @@
+# v2.7.9
+- **Let Go for You** holds on for as long as your next click could still save you, so it no longer lets go before you would have yourself. It also sees every crash in time now.
+
 # v2.7.8
 - **New setting: Let Go for You** (off by default). When you hold in wave and that would crash, the mod lets go for you on the last tick that still gets you away. It then stays let go until you press again.
 - The log now says whether the mod was on.
