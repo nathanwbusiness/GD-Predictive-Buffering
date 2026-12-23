@@ -26,6 +26,8 @@ struct Pilot {
     std::vector<int> beat;     // wave: when they mean to change the button instead
     float rise = 0;            // wave: up or down per tick
     double jitter = 0;         // wave: ticks a click is off
+    std::vector<float> rises;  // wave: the same per tick, below 0 upside down, where portals change it
+    float riseAt(int t) const { return rises.empty() ? rise : rises[std::min<size_t>(t, rises.size() - 1)]; }
 };
 struct Hands {
     Pilot const& p; Rng r; bool btn = false; int wait = 0; float err = 0;
@@ -38,8 +40,8 @@ struct Hands {
         if (!p.beat.empty()) {
             // They know where they were 40 ticks ago and what they clicked since, and click a bit sooner or later to get back.
             if (next < p.beat.size()) {
-                int s = std::max(0, t - 40); double at = y[s]; for (int u = s; u < t; ++u) at += mine[u] * p.rise;
-                double shift = next ? std::clamp(-0.8 * (at - p.path[t]) / (2 * p.rise * (btn ? 1 : -1)), -4.0, 4.0) : 0;
+                int s = std::max(0, t - 40); double at = y[s]; for (int u = s; u < t; ++u) at += mine[u] * p.riseAt(u);
+                double shift = next ? std::clamp(-0.8 * (at - p.path[t]) / (2 * p.riseAt(t) * (btn ? 1 : -1)), -4.0, 4.0) : 0;
                 if (t >= p.beat[next] + shift + off) { change = true; ++next; off = bell() * p.jitter; }
             }
             if (change) btn = !btn;
@@ -429,6 +431,29 @@ inline void addTakeovers() {
                 off += a; on += f.lived; if (a && !f.lived) { ++lost; if (who.empty()) who = "player " + std::to_string(seed) + ", crash at x " + std::to_string(static_cast<int>(from + f.died * s)); }
             }
             neverWorse(st, std::string("Denouement, ") + hand + ", " + how, 60, off, on, lost, who);
+        });
+    // Wave parts of real levels, with their portals, flown the way a careful player would.
+    for (auto const& part : real::parts) for (auto const& [how, set] : setups)
+        add(std::string("never worse: ") + part.name + ", " + how, [=](CaseResult& st) {
+            Level l = begin(part.name, Mode::Wave, part.speed, part.mini, part.flip); l.ground = false;
+            l.x = part.x; l.y = part.y; l.portalY = part.portalY; l.ticks = part.ticks;
+            for (auto const& b : part.boxes) l.objs.push_back({static_cast<Type>(b.type), b.x, b.y, b.w, b.h, b.id, false, b.rot, false, false, b.radius, b.uphill, b.ceiling, b.deadly});
+            Pilot p; p.beat = part.beats;
+            testgame::settings = defaults(16); World w(l, false); size_t c = 0; bool btn = false;
+            for (int t = 0; t < l.ticks && !w.dead(); ++t) {
+                float const y = w.g->m_player1->m_pos.y; p.path.push_back(y); std::vector<Click> now;
+                if (c < p.beat.size() && p.beat[c] == t) { btn = !btn; ++c; now.push_back({t, btn}); }
+                w.tick(now); p.rises.push_back((w.g->m_player1->m_pos.y - y) * (btn ? 1 : -1));
+            }
+            ++st.checks; if (w.dead()) { ++st.failed; st.why.push_back("the way itself crashes on tick " + std::to_string(p.path.size()) + ": this tests nothing"); return; }
+            for (size_t t = 1; t < p.rises.size(); ++t) if (std::abs(p.rises[t]) < 0.5f) p.rises[t] = p.rises[t - 1]; // slides along something
+            int off = 0, on = 0, lost = 0; std::string who;
+            for (unsigned i = 0; i < 40; ++i) {
+                unsigned const seed = i + 1000 * static_cast<unsigned>(g_fresh + 1); p.jitter = 0.7 + 0.06 * i;
+                bool const a = fly(l, p, seed, l.ticks, false).lived; auto f = fly(l, p, seed, l.ticks, true, set);
+                off += a; on += f.lived; if (a && !f.lived) { ++lost; if (who.empty()) who = "player " + std::to_string(seed) + ", crash on tick " + std::to_string(f.died); }
+            }
+            neverWorse(st, std::string(part.name).substr(0, std::string(part.name).find(",")) + ", " + how, 40, off, on, lost, who);
         });
     // The real spot, from the level (x 435 to 525 is 0.8 to 0.97%), with Nathan's own clicks from the logs of
     // Dec 23: where they let go first, and every change of the button after that, in ticks. The spikes move a

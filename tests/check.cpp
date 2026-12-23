@@ -393,6 +393,7 @@ namespace test {
 
 #include "cases.hpp"
 #include "denouement.hpp"
+#include "real.hpp"
 #include "takeover.hpp"
 }
 
