@@ -2,6 +2,7 @@
 - **Wave Spam and Ship Straight Fly only step in when you'd crash.** Your clicks go through as you make them for as long as anything could still save you. When waiting longer would kill you, the mod changes the button, and your next click gives it back. Climbing, diving and normal ship flying are left alone.
 - Fixed: Ship Straight Fly was very laggy. Both settings now think for 0.8 ms per tick at most (it was 5 ms).
 - Wave: a hold that "gets through" is now checked for 150 ticks (625 ms) instead of 78. Before, the mod could send a long diagonal hold into a spike just behind that (Ashley Wave Trials 2, 2.85%).
+- Wave: when a delay gets you past one spike and straight into the next, and a few more ticks get you past both, the mod now waits for those (start of Ashley Wave Trials 2).
 - Wave: a fast spam that gets through at your own rhythm stays exactly as you click it.
 - **Shift Fast Spam** is now off by default. **Far Gap Distance** goes up to 150 ticks.
 

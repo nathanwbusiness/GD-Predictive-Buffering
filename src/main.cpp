@@ -1595,6 +1595,14 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
                 if (a < 0 || c < 0) break;
                 if (c == kSurvived || (c >= a + kEdgeJump && c >= room(best) + kEdgeJump && count(t) >= count(best))) best = t;
             }
+            // And further on, through the same way: it never gets worse in
+            // between, and a later tick lasts a lot longer. The first tick
+            // past one spike went right into the next (Nathan's log, v2.7.0).
+            for (int t = best + 1, at = best; t <= W && room(best) != kSurvived; ++t) {
+                int const c = room(t);
+                if (c < 0 || (c != kSurvived && c < room(at) - 2)) break;
+                if (c == kSurvived || c >= room(best) + 16) { if (count(t) >= count(best)) { best = at = t; } }
+            }
             return best;
         };
         auto const edgeText = fmt::format("it runs into an edge in {} ticks, from then on it gets past it", room0);
