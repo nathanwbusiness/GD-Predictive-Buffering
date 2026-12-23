@@ -1756,6 +1756,24 @@ namespace look {
             return len;
         }
 
+        // Wave: this input lands on tick d and the ones after it still come
+        // every `gap` ticks from now, as they do when only this one waits.
+        // How many ticks from now that lasts, at most `len`. -1 = out of time.
+        int goesOn(int d, bool target, int gap, int len) {
+            if (!has(d)) return -1;
+            load(levels[0][d]);
+            bool on = target;
+            for (int u = d; u < len; ++u) {
+                if (sim::overBudget()) return -1;
+                if (u > d && u % gap == 0) on = !on;
+                St st = step(on, u);
+                if (st == St::Timeout) return -1;
+                if (st == St::Died) return u;
+                if (st == St::Unknown || cur.mode != fast::Dart) return len;
+            }
+            return len;
+        }
+
         // Does a steady spam that starts with this input on tick d get
         // through: a click every `lo` to `hi` ticks (one of them will do),
         // for `len` ticks? -1 = out of time. Wave only.
@@ -1943,7 +1961,7 @@ namespace look {
             size_t k = 0;
             for (int u = d, spare = 12; u < d + len && spare > 0; ++u) {
                 if (sim::overBudget()) return -1;
-                if (k < n && cur.x >= ats[k]) { on = !on; ++k; }
+                if (k < n && cur.x >= ats[k] - 0.1f) { on = !on; ++k; }
                 if (k == n) --spare;
                 St st = step(on, u);
                 if (st == St::Timeout) return -1;
