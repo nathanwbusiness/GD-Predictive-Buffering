@@ -325,7 +325,7 @@ int main(int argc, char** argv) {
     PlayerObject::factory = [] { return new PIBPlayer(); };
     testgame::settings = {{"enabled", 1}, {"debug-graph", 0}, {"buffer-window", window}, {"verbose-log", 0},
         {"wave-spam", 0}, {"ship-straight-fly", 0}, {"wave-click-limit", 8}, {"limit-all-modes", 0}, {"hold-through", 1}, {"far-gap", 60},
-        {"spam-first-click", 1}, {"shift-fast-spam", 1}, {"unsure-delay", 2}, {"find-cases", 1}};
+        {"spam-first-click", 1}, {"shift-fast-spam", 0}, {"unsure-delay", 2}, {"find-cases", 1}};
     if (getenv("SET")) { std::stringstream s(getenv("SET")); std::string k; long long v; while (s >> k >> v) testgame::settings[k] = v; } // e.g. SET="wave-spam 1"
     struct Case { char const* name; std::function<Level(Rng&)> make; Human h; std::function<Course(Rng&)> course; };
     if (char const* v = getenv("SPEED")) g_speed = static_cast<float>(std::atof(v)); // 0.7, 0.9, 1.1, 1.3, 1.6

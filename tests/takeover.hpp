@@ -61,7 +61,7 @@ struct Flight { bool lived = false; std::vector<Click> clicks; std::vector<GJBas
 // The player at the button, in the game with the mod or without.
 inline Flight fly(Level const& l, Pilot const& p, unsigned seed, int ticks, bool modded, std::map<std::string, long long> const& with = {}) {
     testgame::settings = defaults(16); for (auto& [k, v] : with) testgame::settings[k] = v;
-    int now = -1; testgame::log = nullptr;
+    int now = -1; testgame::log = nullptr; forget();
     if (modded && !g_log.empty() && (l.name + ", player " + std::to_string(seed) + ".").find(g_log) != std::string::npos) {
         std::printf("---- %s, player %u, straight fly %lld, wave spam %lld\n", l.name.c_str(), seed, testgame::settings["ship-straight-fly"], testgame::settings["wave-spam"]);
         testgame::log = [&now](std::string const& s) { std::printf("  tick %d: %s\n", now, s.c_str()); };
@@ -152,9 +152,9 @@ inline void leaveAlone(CaseResult& st, std::function<Level(Pilot&, unsigned)> co
         if (!fine) continue;
         ++flown;
         Tester k(l, 16, st); double allowed = 0; CaseResult aside;
-        if (l.mode == Mode::Wave) { Tester q(l, 16, aside); allowed = key ? sameClicks(q, q.play(c, kFlight), plain, "(same spams, Wave Spam off)", 1) : 1; }
+        if (l.mode == Mode::Wave) { forget(); Tester q(l, 16, aside); allowed = key ? sameClicks(q, q.play(c, kFlight), plain, "(same spams, Wave Spam off)", 1) : 1; }
         if (key) k.with = {{key, 1}};
-        auto r = k.play(c, kFlight); k.where = "player " + std::to_string(seed + i); sameClicks(k, r, plain, what, allowed);
+        forget(); auto r = k.play(c, kFlight); k.where = "player " + std::to_string(seed + i); sameClicks(k, r, plain, what, allowed);
     }
     ++st.checks; if (flown < 3) { ++st.failed; st.why.push_back("only " + std::to_string(flown) + " survive: this tests nothing"); }
 }
@@ -184,7 +184,119 @@ inline void judgeCost(Tester& k, Flight const& f, unsigned seed, char const* set
 }
 inline std::map<std::string, Shares> g_shares; // printed at the end
 
+// Nathan's picture, Dec 23: a corridor one block high that ends in a wall. The only way out is a gap two
+// blocks wide in the floor (or the ceiling), seven blocks before the wall. "If the program is spamming when
+// it shouldn't be, and the player lets go early and it continues spamming, that's going to feel like it's
+// not the player's fault." And: "if you need to, you can drop them off early."
+//   on time   you stop, and that gets you out: nothing is touched.
+//   early     you stop up to two clicks too soon: the mod may carry you to the gap, then you go out there.
+//   late      you stop too late, or never: dropping you out early is allowed. How often that works is only counted.
+//   Whenever you have stopped before the gap, ending up in the dead end alive or dead is a failure.
+struct Exit { Level l; std::vector<Click> clicks; int stop = 0; float gap = 0, mid = 0; int end = 0; };
+inline constexpr float kGapWide = 60, kDeadEnd = 210;
+// `early`: how many ticks before the right moment you stop. `never`: you keep spamming instead.
+inline Exit exitLevel(float speed, bool mini, bool ceiling, int beat, int early, bool never) {
+    Exit e; auto& l = e.l; l = begin("dead end", Mode::Wave, speed, mini); l.free = true; l.floorY = -100000; l.y = 5000; e.mid = l.y;
+    float const s = xStep(speed), steep = mini ? 2.f : 1.f, icon = mini ? 3.f : 5.f;
+    int const strokes = (200 / beat) / 2 * 2 + (ceiling ? 0 : 1); // before the last one, the first few in the open
+    int t = beat / 2; for (int i = 0; i <= strokes; ++i, t += beat) { e.clicks.push_back({t, i % 2 == 0}); e.stop = t; }
+    // From there it's a straight line to the edge of the corridor. On time = that's as soon as you fit into the gap.
+    float const reach = (beat / 2 * s * steep + 15 - icon) / steep;
+    e.gap = (e.stop + early) * s + reach - icon - 0.5f;
+    e.end = static_cast<int>((e.gap + kGapWide + kDeadEnd + 60) / s); l.ticks = e.end;
+    if (never) for (; t < e.end; t += beat) e.clicks.push_back({t, !e.clicks.back().down});
+    float const side = ceiling ? 1.f : -1.f, wall = e.gap + kGapWide + kDeadEnd - 15;
+    auto from = [&](float a, float b, float y) { l.objs.push_back(block((a + b) / 2, y, b - a, 30)); };
+    from(50 * s, e.gap + kGapWide + kDeadEnd, l.y - side * 30); // the side without a gap
+    from(50 * s, e.gap, l.y + side * 30);
+    l.objs.push_back(block(e.gap + kGapWide + kDeadEnd / 2, l.y + side * 30, kDeadEnd, 30));
+    l.objs.push_back(block(wall, l.y, 30, 30));
+    return e;
+}
 inline void addTakeovers() {
+    for (float speed : kSpeeds) for (int mini = 0; mini < 2; ++mini) for (int ceiling = 0; ceiling < 2; ++ceiling) for (int beat : {4, 6, 8, 10}) {
+        float const swing = beat * xStep(speed) * (mini ? 2.f : 1.f), space = mini ? 24.f : 20.f;
+        if (swing > space - 4) continue; // doesn't fit through the corridor
+        std::string what = std::string(ceiling ? "gap in the ceiling" : "gap in the floor") + ", every " + std::to_string(beat) + " ticks, " + size(speed, mini, false);
+        add("wave spam, stops when you stop: " + what, [=](CaseResult& st) {
+            int onTime = 0, tooEarly = 0;
+            for (int early = -30; early <= 2 * beat; ++early) {
+                auto e = exitLevel(speed, mini, ceiling, beat, early, false);
+                { World w(e.l, false); size_t j = 0; bool in = true; for (int t = 0; t <= e.stop && in; ++t) { std::vector<Click> now; while (j < e.clicks.size() && e.clicks[j].tick == t) now.push_back(e.clicks[j++]); w.tick(now); in = !w.dead(); } if (!in) { ++st.failed; st.why.push_back("crashes before the last click: this tests nothing"); return; } }
+                Oracle o(e.l); o.replay(std::vector<Click>(e.clicks.begin(), e.clicks.end() - 1), e.stop); State at; grab(o.w, at);
+                bool const down = e.clicks.back().down, alone = o.alone(at, e.stop, 0, down, e.end - e.stop) == e.end - e.stop;
+                char const* kind = alone ? "you stop on time" : early > 0 ? "you stop early" : "you stop late";
+                if (!alone && early > 0) { if (o.savable(at, e.stop, 0, down) != Can::Yes) continue; }
+                Shares n; n.runs = 1; n.none = alone;
+                for (int on = 0; on < 2; ++on) {
+                    forget(); Tester k(e.l, 16, st); if (on) k.with = {{"wave-spam", 1}};
+                    auto r = k.play(e.clicks, e.end); k.where = "you stop " + std::to_string(std::abs(early)) + " ticks " + (early > 0 ? "before" : "after") + " the first one that gets you out (tick " + std::to_string(e.stop) + ")";
+                    bool lives = r.died < 0; (on ? n.with : n.without) += lives;
+                    if (!on) { if (alone && !lives) k.fail("kills a flight that survives", "without Wave Spam, crash on tick " + std::to_string(r.died)); continue; }
+                    ++st.checks;
+                    bool past = !r.path.empty() && r.path.back().x > e.gap + kGapWide && std::abs(r.path.back().y - e.mid) < 15;
+                    int extra = 0; for (auto& d : r.sent) extra += d.tick > e.stop;
+                    std::string how = std::to_string(extra) + " clicks after you stopped, crash on tick " + std::to_string(r.died);
+                    if (alone) { ++onTime; Run plain; for (auto& q : e.clicks) plain.sent.push_back({q.tick, q.down, 0}); sameClicks(k, r, plain, "Wave Spam, you stop on time"); }
+                    else if (past && early > 0) k.fail("carries you past the gap", how);
+                    else if (early > 0 && !lives) k.fail("doesn't get you out", how);
+                    tooEarly += !alone && early > 0;
+                }
+                auto& g = g_shares[std::string("Dead end, ") + kind]; g.runs += n.runs; g.none += n.none; g.without += n.without; g.with += n.with;
+            }
+            ++st.checks; if (!onTime) { ++st.failed; st.why.push_back("on time " + std::to_string(onTime) + ", early " + std::to_string(tooEarly) + ": this tests nothing"); }
+        });
+        add("wave spam, a dead end and you never stop: " + what, [=](CaseResult& st) {
+            for (int early = 0; early < 2 * beat; ++early) {
+                auto e = exitLevel(speed, mini, ceiling, beat, early, true);
+                for (int on = 0; on < 2; ++on) {
+                    forget(); Tester k(e.l, 16, st); if (on) k.with = {{"wave-spam", 1}};
+                    auto r = k.play(e.clicks, e.end); auto& g = g_shares["Dead end, you never stop"]; g.runs += !on; (on ? g.with : g.without) += r.died < 0;
+                }
+            }
+        });
+        // The corridor goes on behind the gap, and you spam on with uneven clicks: nobody wants out there.
+        // The same, but your spam is so uneven that it needs Wave Spam to get to the gap. You stop at the gap,
+        // within half a click of the right moment: then the mod may not go on into the dead end for you.
+        add("wave spam, stops when you stop, uneven: " + what, [=](CaseResult& st) {
+            Rng r(static_cast<unsigned>(beat * 31 + mini * 7 + ceiling * 3 + g_fresh * 1009) + static_cast<unsigned>(speed * 100));
+            auto& g = g_shares["Dead end, uneven spam, you stop at the gap"];
+            for (int i = 0; i < 40; ++i) {
+                auto e = exitLevel(speed, mini, ceiling, beat, ri(r, -beat / 2, beat / 2), false);
+                for (size_t c = 0; c + 1 < e.clicks.size(); ++c) e.clicks[c].tick += ri(r, -beat / 4 - 1, beat / 4 + (beat > 4));
+                std::array<bool, 3> lives;
+                for (int on = 0; on < 3; ++on) { // no mod, without Wave Spam, with it
+                    forget(); Tester k(e.l, 16, st); k.with = {{"enabled", on > 0}, {"wave-spam", on > 1}};
+                    auto got = k.play(e.clicks, e.end); k.where = "spam " + std::to_string(i) + ", you stop on tick " + std::to_string(e.stop); lives[on] = got.died < 0;
+                    if (on < 2) continue;
+                    int extra = 0; for (auto& d : got.sent) extra += d.tick > e.stop;
+                    ++st.checks;
+                    if (got.path.back().x > e.gap + kGapWide && std::abs(got.path.back().y - e.mid) < 15) k.fail("carries you past the gap", std::to_string(extra) + " clicks after you stopped, crash on tick " + std::to_string(got.died));
+                    else if (lives[0] && !lives[2]) k.fail("throws you off", "gets out without the mod, crashes on tick " + std::to_string(got.died) + " with it");
+                }
+                ++g.runs; g.none += lives[0]; g.without += lives[1]; g.with += lives[2]; g.lost += lives[0] && !lives[2];
+            }
+        });
+        if (swing <= space - 9.5f) // else nobody gets through with uneven clicks
+        add("wave spam, isn't dropped by mistake: " + what, [=](CaseResult& st) {
+            float const s = xStep(speed), side = ceiling ? 1.f : -1.f, length = (kFlight + kBeyond) * s, rise = s * (mini ? 2.f : 1.f);
+            Level l = begin("corridor with gaps", Mode::Wave, speed, mini); l.free = true; l.floorY = -100000; l.y = 5000; l.ticks = kFlight;
+            l.objs.push_back(block((length + 50 * s) / 2, l.y - side * 30, length - 50 * s, 30));
+            for (float x = 50 * s; x < length; x += 240) l.objs.push_back(block(x + 90, l.y + side * 30, 180, 30));
+            Pilot p; p.rise = rise; p.jitter = beat / 6.0; { bool up = false; int next = beat / 2; float y = l.y; for (int t = 0; t < kFlight + kBeyond + 60; ++t) { if (t == next) { p.beat.push_back(t); up = !up; next += beat; } p.path.push_back(y); y += up ? rise : -rise; } }
+            int flown = 0;
+            for (unsigned i = 0; i < 400 && flown < 12; ++i) {
+                auto f = fly(l, p, i + 1000u * static_cast<unsigned>(g_fresh), kFlight + kBeyond, false);
+                bool in = f.lived; for (float y : f.y) in &= std::abs(y - l.y) < 15;
+                if (!in) continue;
+                ++flown; Run plain; std::vector<Click> mine; for (auto& q : f.clicks) if (q.tick < kFlight) { mine.push_back(q); plain.sent.push_back({q.tick, q.down, 0}); }
+                for (int t = 0; t < kFlight; ++t) plain.path.push_back({(t + 1) * s, f.y[t]});
+                forget(); Tester k(l, 16, st); k.with = {{"wave-spam", 1}}; auto got = k.play(mine, kFlight); k.where = "spam " + std::to_string(i);
+                sameClicks(k, got, plain, "Wave Spam, uneven clicks past gaps");
+            }
+            ++st.checks; if (!flown) { ++st.failed; st.why.push_back("nobody survives: this tests nothing"); }
+        });
+    }
     auto kinds = flights();
     // ---- ship -----------------------------------------------------------------------------
     for (size_t n = 0; n < kinds.size(); ++n) for (float speed : kSpeeds) for (int mini = 0; mini < 2; ++mini) for (int flip = 0; flip < 2; ++flip) {
