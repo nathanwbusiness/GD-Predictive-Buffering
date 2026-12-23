@@ -530,7 +530,7 @@ namespace {
     constexpr int kWaveLook = 78;      // ticks looked ahead; lasting that long counts as getting through
     constexpr int kNextSoonest = 13;   // a next click sooner than this (54 ms) isn't counted on (it was 6 up to v2.4.1)
     constexpr int kPastFirstWait = 4;  // after a wait up to this, go one tick past the first one that works
-    constexpr int kFastRhythm = 16, kNextSoonestFast = 6; // ... except in a spam with a usual gap up to this
+    constexpr int kFastRhythm = 18, kNextSoonestFast = 6; // ... except in a spam with a usual gap up to this
     constexpr int kTinyWait = 5, kTinyNear = 60; // a wait this short is worth it for a little more room, if you crash this soon
     constexpr int kTinyJump = 4;       // the room must grow this much in one tick: along a flat wall it only creeps
     constexpr int kNextNeed = 20;      // a next click works if you live this long after it
