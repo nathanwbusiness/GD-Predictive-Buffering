@@ -24,6 +24,8 @@
 #include <cstring>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
+#include <memory>
 #include <vector>
 
 using namespace geode::prelude;
@@ -90,10 +92,6 @@ namespace sim {
     inline char const* deathHow = "";
     inline int wallDeaths = 0;             // debug stats
 
-    // While tracing a route: solids and hazards near the hidden player.
-    inline bool collect = false;
-    inline std::unordered_set<GameObject*> seen;
-
     // ---- time limit -------------------------------------------------------
 #ifdef PIB_OFFLINE
     // tests/: time is counted in physics steps, so runs repeat exactly.
@@ -108,7 +106,7 @@ namespace sim {
     inline Clock::time_point softDeadline, hardDeadline, clockStart;
     inline bool timedOut = false;
     inline int steps = 0;
-    inline constexpr int kStepCap = 40000;
+    inline constexpr int kStepCap = 2000000;
 
     // softUs: no new runs start after this. hardUs: a run is abandoned.
     inline void startClock(long long softUs, long long hardUs) {
@@ -125,8 +123,18 @@ namespace sim {
     inline long long elapsedUs() {
         return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - clockStart).count();
     }
+    // Reading the clock costs as much as a fast tick, so not every time.
+    inline int clockedAt = INT_MIN / 2;
+    inline Clock::time_point clockedFor;
+    inline bool wasOver = false;
     inline bool overBudget() {
-        return timedOut || steps >= kStepCap || Clock::now() > softDeadline;
+        if (timedOut) return true;
+        if (steps - clockedAt >= 4 || steps < clockedAt || clockedFor != softDeadline) {
+            clockedAt = steps;
+            clockedFor = softDeadline;
+            wasOver = steps >= kStepCap || Clock::now() > softDeadline;
+        }
+        return wasOver;
     }
 
     inline void destroy() {
@@ -580,23 +588,13 @@ namespace sim {
         }
         if (!o->canMultiActivate(p->m_isPlatformer) && !wasUsed(o)) used.push_back(o);
     }
-
-    // Objects that can block a route (for telling routes apart).
-    inline bool isObstacle(GameObject* o) {
-        switch (o->m_objectType) {
-            case GameObjectType::Solid:
-            case GameObjectType::Hazard:
-            case GameObjectType::AnimatedHazard:
-            case GameObjectType::Slope:
-                return true;
-            default:
-                return false;
-        }
-    }
 }
+
+#include "fast.hpp"
 
 namespace look {
     using sim::kSurvived;
+    using fast::cur;
 
     enum class Res { No, Yes, Unknown };
 
@@ -612,23 +610,61 @@ namespace look {
     inline constexpr int kPerOrb = 12;        // press timings tried per stretch of orb contact
     inline constexpr int kOrbTries = 24;
 
-    struct Snap {
+    // The hidden player as a full tick left it.
+    struct Heavy {
         PlayerCheckpoint* cp = nullptr;
-        bool held = false;
         sim::Extras ex; // what the checkpoint doesn't keep
         std::vector<GameObject*> used; // orbs, pads, portals and blocks used up by then
         std::vector<int> rings;
         std::vector<CCObject*> touching;
         // What portals change.
-        GameObjectType mode = GameObjectType::CubePortal;
+        uint8_t mode = fast::Cube;
         float size = 1.f, speed = 0.9f;
         sim::World world;
         std::vector<sim::Contact> contacts;
+        int users = 0;
+    };
+
+    // Snapshots (v2.4.0). A fast tick changes only the small struct `cur`, so
+    // a snapshot is that struct plus the number of the last Heavy it builds
+    // on. The hidden player itself is only brought up to date (`bringUp`)
+    // when the game's own code has to run.
+    inline std::vector<Heavy*> heavies;
+    inline std::vector<int> freeHeavies;
+    inline constexpr int kUnsaved = -1; // a full tick's result, only in the player itself
+    inline int curBase = kUnsaved;      // what `cur` builds on
+    inline int inPlayer = kUnsaved;     // what the player's heavy state is (-2: nothing useful)
+    inline bool upToDate = true;        // the player is exactly `cur`
+
+    inline void useHeavy(int i) { if (i >= 0) ++heavies[i]->users; }
+    inline void dropHeavy(int i) { if (i >= 0 && --heavies[i]->users == 0) freeHeavies.push_back(i); }
+    inline void setBase(int i) {
+        if (i == curBase) return;
+        useHeavy(i);
+        dropHeavy(curBase);
+        curBase = i;
+        fast::spent = i >= 0 ? &heavies[i]->used : &sim::used;
+    }
+
+    struct Snap {
+        fast::Lite l;
+        int base = kUnsaved;
+        Snap() = default;
+        Snap(Snap const&) = delete;
+        Snap& operator=(Snap const&) = delete;
+        Snap(Snap&& o) noexcept : l(o.l), base(std::exchange(o.base, kUnsaved)) {}
+        Snap& operator=(Snap&& o) noexcept { l = o.l; std::swap(base, o.base); return *this; }
+        ~Snap() { dropHeavy(base); }
     };
 
     enum class St { Alive, Died, Unknown, Timeout };
+    inline CCPoint here() { return CCPoint(cur.x, cur.y); }
+#ifdef PIB_OFFLINE
+    // tests/ count time in physics steps; what isn't one is charged here
+    // (measured, rounded up).
+    inline constexpr int kTickNs = 200, kLiteNs = 30;
+#endif
 
-    inline bool heldNow = false;
     inline std::vector<std::vector<Snap>> levels; // snapshot buffers, one per search depth (0 = base path)
 
     inline Snap& snapAt(int level, int i) {
@@ -642,37 +678,44 @@ namespace look {
     inline std::vector<Snap> dpCur, dpNxt, dpPool;
 
     inline void releaseSnaps() {
-        for (auto& v : levels) for (auto& s : v) if (s.cp) s.cp->release();
         levels.clear();
-        for (auto* v : {&dpCur, &dpNxt, &dpPool}) {
-            for (auto& s : *v) if (s.cp) s.cp->release();
-            v->clear();
-        }
+        dpCur.clear(); dpNxt.clear(); dpPool.clear();
+        setBase(kUnsaved);
+        for (auto* h : heavies) { if (h->cp) h->cp->release(); delete h; }
+        heavies.clear();
+        freeHeavies.clear();
+        inPlayer = -2;
     }
 
-    inline void save(Snap& s) {
+    // The player's state as a full tick left it -> a Heavy.
+    inline int saveHeavy() {
         prof::Scope _p(prof::Save);
+        int i;
+        if (freeHeavies.empty()) { i = static_cast<int>(heavies.size()); heavies.push_back(new Heavy()); }
+        else { i = freeHeavies.back(); freeHeavies.pop_back(); }
+        if (inPlayer == i) inPlayer = -2;
+        auto& s = *heavies[i];
         if (!s.cp) {
             s.cp = new PlayerCheckpoint(); // starts with one reference, ours
-            if (!s.cp->init()) { s.cp->release(); s.cp = nullptr; return; }
+            if (!s.cp->init()) { s.cp->release(); s.cp = nullptr; }
         }
         auto* p = sim::player;
-        { prof::Scope _a(prof::SvCp); p->saveToCheckpoint(s.cp); }
-        s.held = heldNow;
+        if (s.cp) { prof::Scope _a(prof::SvCp); p->saveToCheckpoint(s.cp); }
         { prof::Scope _b(prof::SvExtra); s.ex.grab(p); }
         s.used = sim::used;
         s.rings = sim::ringUses;
-        s.mode = sim::modeOf(p);
+        s.mode = fast::modeOf(p);
         s.size = p->m_vehicleSize;
         s.speed = p->m_playerSpeed;
         s.world = sim::world;
         s.contacts = sim::contacts;
         s.touching.clear();
         if (auto* arr = sim::player->m_touchingRings)
-            for (unsigned i = 0; i < arr->count(); ++i) s.touching.push_back(arr->objectAtIndex(i));
+            for (unsigned k = 0; k < arr->count(); ++k) s.touching.push_back(arr->objectAtIndex(k));
+        return i;
     }
 
-    inline void load(Snap const& s) {
+    inline void loadHeavy(Heavy const& s) {
         prof::Scope _p(prof::Load);
         auto* p = sim::player;
         sim::HiddenScope _hs;
@@ -681,7 +724,7 @@ namespace look {
         // that changes flashes the screen.
         if (p->m_vehicleSize != s.size) p->togglePlayerScale(s.size != 1.f, true);
         if (p->m_playerSpeed != s.speed) p->updateTimeMod(s.speed, true);
-        if (sim::modeOf(p) != s.mode) sim::setMode(p, s.mode);
+        if (fast::modeOf(p) != s.mode) sim::setMode(p, fast::typeOf(s.mode));
         sim::world = s.world;
         sim::contacts = s.contacts;
         sim::pendingSpeed = 0.f;
@@ -692,17 +735,12 @@ namespace look {
         auto* gm = GameManager::get();
         bool lend = gm && !gm->m_playLayer && sim::owner;
         if (lend) gm->m_playLayer = reinterpret_cast<PlayLayer*>(sim::owner);
-        { prof::Scope _a(prof::LdCp); p->loadFromCheckpoint(s.cp); }
+        if (s.cp) { prof::Scope _a(prof::LdCp); p->loadFromCheckpoint(s.cp); }
         if (lend) gm->m_playLayer = nullptr;
         sim::owner->m_gameState.m_lastActivatedPortal1 = lastPortal;
-        p->m_maybeIsColliding = false;
-        p->m_isDead = false;
-        // A checkpoint doesn't keep that the button is held, nor the press
-        // state, dash, slope and timers: put them back as they were. (v2.1.4
-        // to v2.1.25 pressed the button again instead, which could fire an
-        // orb or jump that you never did.)
-        p->m_holdingButtons[static_cast<int>(PlayerButton::Jump)] = s.held;
-        heldNow = s.held;
+        // A checkpoint doesn't keep the press state, dash, slope and timers:
+        // put them back as they were. (v2.1.4 to v2.1.25 pressed the button
+        // again instead, which could fire an orb or jump that you never did.)
         { prof::Scope _b(prof::LdExtra); s.ex.put(p); }
         prof::Scope _c(prof::LdRest);
         sim::clearLogs(p);
@@ -712,63 +750,153 @@ namespace look {
             arr->removeAllObjects();
             for (auto* o : s.touching) arr->addObject(o);
         }
+    }
+
+    inline void save(Snap& s) {
+        if (curBase == kUnsaved) {
+            int i = saveHeavy();
+            setBase(i);
+            inPlayer = i;
+        }
+        if (s.base != curBase) { useHeavy(curBase); dropHeavy(s.base); s.base = curBase; }
+        s.l = cur;
+#ifdef PIB_OFFLINE
+        testgame::fakeNs += kLiteNs;
+#endif
+    }
+
+    inline void load(Snap const& s) {
+        setBase(s.base);
+        cur = s.l;
+        upToDate = false;
         sim::died = false;
         sim::unknown = false;
+#ifdef PIB_OFFLINE
+        testgame::fakeNs += kLiteNs;
+#endif
+    }
+
+    // Makes the hidden player match `cur`, for the game's own code.
+    inline void bringUp() {
+        if (upToDate) return;
+        sim::HiddenScope _hs;
+        if (inPlayer != curBase) { loadHeavy(*heavies[curBase]); inPlayer = curBase; }
+        auto* p = sim::player;
+        fast::write(p);
+        p->m_maybeIsColliding = false;
+        p->m_isDead = false;
+        upToDate = true;
+    }
+    // The game's code changed the player: read it back.
+    inline void readBack(bool held, int since) {
+        setBase(kUnsaved);
+        inPlayer = kUnsaved;
+        upToDate = true;
+        fast::read(sim::player, held, since);
     }
 
     inline void setButton(bool want) {
-        if (want == heldNow) return;
-        sim::HiddenScope _hs;
-        sim::WorldScope _ws;
-        if (want) sim::player->pushButton(PlayerButton::Jump);
-        else sim::player->releaseButton(PlayerButton::Jump);
-        heldNow = want;
+        if (want == cur.held) return;
+        if (!fast::off[cur.mode] && fast::button(cur, want)) { upToDate = false; return; }
+        bringUp();
+        {
+            sim::HiddenScope _hs;
+            sim::WorldScope _ws;
+            if (want) sim::player->pushButton(PlayerButton::Jump);
+            else sim::player->releaseButton(PlayerButton::Jump);
+            readBack(want, sim::curTick - 1);
+        }
     }
 
+    // One tick by the game's own code.
+    inline void fullTick(int t) {
+        bringUp();
+        fast::Lite was = cur;
+        {
+            sim::HiddenScope _hs;
+            sim::WorldScope _ws;
+            sim::beginTick(sim::player);
+            sim::player->m_maybeIsColliding = false;
+            {
+                prof::Scope _p(prof::Step);
+                { prof::Scope _u(prof::StepUpd); sim::player->update(sim::stepDt); }
+                { prof::Scope _c(prof::StepCol); sim::owner->checkCollisions(sim::player, sim::stepDt, false); }
+            }
+            if (!sim::died) sim::endTick(sim::player);
+            // The game applies a speed portal at the start of the next tick,
+            // before your input: the same as at the end of this one.
+            if (sim::pendingSpeed > 0.f) {
+                sim::player->updateTimeMod(sim::pendingSpeed, true);
+                sim::pendingSpeed = 0.f;
+            }
+            // The hidden player isn't a PlayLayer player, so when it hits a wall,
+            // a block's side or gets squeezed, the game doesn't destroy it: it
+            // only sets this flag (the editor's "took damage" flash). v2.1.6 and
+            // earlier never read it, so the hidden player flew through walls.
+            if (!sim::died && sim::player->m_maybeIsColliding) {
+                sim::died = true;
+                sim::killer = sim::player->m_collidedObject;
+                sim::deathHow = "wall, block side or squeeze";
+                sim::deathPos = sim::player->getPosition();
+                ++sim::wallDeaths;
+            }
+            readBack(cur.held, t);
+        }
+        if (!sim::died && !sim::unknown) fast::findRoll(was);
+        ++fast::fullTicks;
+    }
+
+    inline int sinceClock = 0; // work since the clock was last read
+
     inline St step(bool want, int t) {
-        sim::HiddenScope _hs;
-        sim::WorldScope _ws;
         sim::curTick = t;
         setButton(want);
-        sim::beginTick(sim::player);
-        sim::player->m_maybeIsColliding = false;
-        {
-            prof::Scope _p(prof::Step);
-            { prof::Scope _u(prof::StepUpd); sim::player->update(sim::stepDt); }
-            { prof::Scope _c(prof::StepCol); sim::owner->checkCollisions(sim::player, sim::stepDt, false); }
-        }
-        if (!sim::died) sim::endTick(sim::player);
-        // The game applies a speed portal at the start of the next tick,
-        // before your input: the same as at the end of this one.
-        if (sim::pendingSpeed > 0.f) {
-            sim::player->updateTimeMod(sim::pendingSpeed, true);
-            sim::pendingSpeed = 0.f;
-        }
-        // The hidden player isn't a PlayLayer player, so when it hits a wall,
-        // a block's side or gets squeezed, the game doesn't destroy it: it
-        // only sets this flag (the editor's "took damage" flash). v2.1.6 and
-        // earlier never read it, so the hidden player flew through walls.
-        if (!sim::died && sim::player->m_maybeIsColliding) {
-            sim::died = true;
-            sim::killer = sim::player->m_collidedObject;
-            sim::deathHow = "wall, block side or squeeze";
-            sim::deathPos = sim::player->getPosition();
-            ++sim::wallDeaths;
-        }
         ++sim::steps;
         if (prof::inDecision) ++prof::phaseSteps[prof::phase];
-        if ((sim::steps & 7) == 0 && sim::Clock::now() > sim::hardDeadline) {
-            sim::timedOut = true;
-            return St::Timeout;
+        bool quick = false;
+        if (!sim::died && !fast::off[cur.mode] && fast::ready(cur)) { // (a spider can die in its jump)
+            fast::Lite mine = cur;
+            auto did = fast::tick(mine, sim::stepDt, sim::stepDt / 60.0); // stepDt is in 1/60 s units
+            if (did != fast::Did::Not) {
+                bool dies = did == fast::Did::Died;
+                if (fast::due(mine.mode, fast::wayOf(cur, mine, did))) { // self-check: both ways, and the game's result counts
+                    fast::Lite was = cur;
+                    fullTick(t);
+                    if (!sim::unknown) fast::judge(was, mine, !sim::died, dies);
+                    sinceClock += 16;
+                    if (sim::died) return St::Died;
+                    return sim::unknown ? St::Unknown : St::Alive;
+                }
+                quick = true;
+                cur = mine;
+                if (dies) {
+                    sim::died = true;
+                    sim::killer = fast::killer;
+                    sim::deathPos = CCPoint(cur.x, cur.y);
+                    sim::deathHow = "";
+                }
+            }
+        }
+        if (quick) {
+            upToDate = false;
+            ++fast::quickTicks;
+#ifdef PIB_OFFLINE
+            testgame::fakeNs += kTickNs;
+#endif
+        } else {
+            fullTick(t);
+        }
+        sinceClock += quick ? 1 : 16;
+        if (sinceClock >= 128) {
+            sinceClock = 0;
+            if (sim::Clock::now() > sim::hardDeadline) { sim::timedOut = true; return St::Timeout; }
         }
         if (sim::died) return St::Died;
         if (sim::unknown) return St::Unknown;
         return St::Alive;
     }
 
-    inline bool touchingOrb() {
-        return sim::player->m_touchingRings && sim::player->m_touchingRings->count() > 0;
-    }
+    inline bool touchingOrb() { return cur.rings > 0; }
 
     template <class T> uint64_t bitsOf(T v) {
         uint64_t out = 0;
@@ -776,82 +904,38 @@ namespace look {
         return out;
     }
 
-    // Floor, ceiling and portals being touched, for the keys below.
-    template <class F> void mixPortals(F const& mix, int t) {
-        mix(bitsOf(sim::world.height));
-        mix(bitsOf(sim::world.centerY));
-        mix(sim::world.free);
-        for (auto& c : sim::contacts) if (c.tick >= t - 1) mix(static_cast<uint64_t>(c.id) + 1);
-    }
-
-    // What the hidden player did lately that still changes what it can do:
-    // orbs and pads since the press, a flip or mode change a moment ago (the
-    // game forgives block hits after one), a running dash, a slope. Paths
-    // that meet in the same place but differ in these don't go on the same.
+    // What the hidden player did lately that still changes what it can do: a
+    // flip or mode change a moment ago (the game forgives block hits after
+    // one), a robot's jump, orbs and pads since the press. Paths that meet in
+    // the same place but differ in these don't go on the same. The rest
+    // (portals touched, orbs spent, a dash, a slope) is in cur.hk.
     template <class F> void mixRecent(F const& mix) {
-        auto* p = sim::player;
-        uint64_t f = 0;
-        int i = 0;
-        for (bool b : {p->m_touchedRing, p->m_touchedCustomRing, p->m_touchedGravityPortal, p->m_touchedPad,
-                       p->m_brokeBlockSincePress, p->m_wasRobotJump, p->m_wasOnSlope, p->m_stateRingJump})
-            f |= static_cast<uint64_t>(b) << i++;
+        auto& l = cur;
+        uint64_t f = l.pad | l.wasPad << 1 | (l.ring && l.jump) << 2;
         // Rising and boosted mean nothing in wave, where they'd only keep
         // equal paths apart.
-        if (!p->m_isDart) {
-            for (bool b : {p->m_isRising, p->m_isAccelerating, p->m_hasStartedFalling, p->m_landedSinceFlip})
-                f |= static_cast<uint64_t>(b) << i++;
-        }
+        if (l.mode != fast::Dart) f |= l.rising << 3 | l.accel << 4 | l.fallen << 5 | l.flipLanded << 6;
         mix(f);
-        auto lately = [&](double when, double secs) { return when > 0.0 && p->m_totalTime - when < secs ? bitsOf(when) : 0; };
-        mix(lately(p->m_lastFlipTime, 0.25));
-        mix(lately(p->m_gameModeChangedTime, 0.25));
-        mix(lately(p->m_lastSpiderFlipTime, 0.1));
-        if (p->m_isRobot) mix(bitsOf(p->m_accelerationOrSpeed));
-        if (p->m_isDashing) mix(bitsOf(p->m_dashY));
-        if (p->m_isOnSlope || p->m_wasOnSlope) {
-            mix(reinterpret_cast<uintptr_t>(p->m_currentSlope2));
-            mix(bitsOf(p->m_slopeStartTime));
-            mix(bitsOf(p->m_slopeVelocity));
-            mix(p->m_slopeIsDownhill);
-        }
-        // Which orbs, pads and portals are spent, in any order.
-        uint64_t spent = 0;
-        for (auto* o : sim::used) spent += (reinterpret_cast<uintptr_t>(o) >> 4) * 0x9e3779b97f4a7c15ull;
-        mix(spent);
+        auto lately = [&](double when, double secs) { return when > 0.0 && l.time - when < secs ? bitsOf(when) : 0; };
+        uint64_t const flip = lately(l.flipT, 0.25), mode = lately(l.modeT, 0.25), spid = lately(l.spidT, 0.1);
+        if (flip | mode | spid) { mix(flip); mix(mode); mix(spid); }
+        if (l.mode == fast::Robot) mix(bitsOf(l.boost));
+        mix(l.hk);
     }
 
     // Everything that decides the hidden player's future on tick t.
     inline uint64_t stateKey(int t) {
-        prof::Scope _p(prof::Key);
-        auto* p = sim::player;
+#ifdef PIB_OFFLINE
+        testgame::fakeNs += kLiteNs;
+#endif
+        auto& l = cur;
         uint64_t h = 0xcbf29ce484222325ull;
         auto mix = [&](uint64_t v) { h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2); };
         mix(static_cast<uint64_t>(t));
-        // getPosition(), not m_position: the game only writes m_position
-        // once per frame, so in the hidden player it never moves. Keyed on
-        // it, every path with the same speed on the same tick counted as the
-        // same state, and one path's crash was copied onto all the others
-        // (v2.1.26 and earlier: wave test 1 only worked when the right tick
-        // happened to be the one that got simulated).
-        auto pos = p->getPosition();
-        mix(bitsOf(pos.x));
-        mix(bitsOf(pos.y));
-        mix(bitsOf(p->m_yVelocity));
-        mix(bitsOf(p->m_vehicleSize));
-        mix(bitsOf(p->m_playerSpeed));
-        uint64_t f = 0;
-        int i = 0;
-        for (bool b : {heldNow, p->m_isOnGround, p->m_isUpsideDown, p->m_isShip, p->m_isBird, p->m_isBall,
-                       p->m_isDart, p->m_isRobot, p->m_isSpider, p->m_isSwing, p->m_isDashing,
-                       p->m_jumpBuffered, p->m_touchingGround, p->m_isOnSlope, p->m_ringJumpedSincePress,
-                       p->m_statePreJump})
-            f |= static_cast<uint64_t>(b) << i++;
-        f |= static_cast<uint64_t>(p->m_stateJumpBuffered) << 20;
-        mix(f);
-        mix(p->m_touchingRings ? p->m_touchingRings->count() : 0);
-        mix(p->m_usedRings.size());
+        mix(bitsOf(l.x) << 32 | bitsOf(l.y));
+        mix(bitsOf(l.yv));
+        mix(static_cast<uint64_t>(l.held | l.ground << 1 | l.up << 2 | l.jump << 3 | l.touching << 4 | l.pressRing << 5 | l.stRing << 6 | l.stJump << 7));
         mixRecent(mix);
-        mixPortals(mix, t);
         return h;
     }
 
@@ -859,37 +943,28 @@ namespace look {
     // up in the same place by different routes (wave: the same number of ups
     // and downs, in another order) merge despite float rounding.
     inline uint64_t dpKey(int t) {
-        prof::Scope _p(prof::Key);
-        auto* p = sim::player;
+#ifdef PIB_OFFLINE
+        testgame::fakeNs += kLiteNs;
+#endif
+        auto& l = cur;
         uint64_t h = 0xcbf29ce484222325ull;
         auto mix = [&](uint64_t v) { h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2); };
         auto q = [](double v) { return static_cast<uint64_t>(static_cast<int64_t>(std::llround(v * 8.0))); };
         mix(static_cast<uint64_t>(t));
-        auto pos = p->getPosition();
-        mix(q(pos.x));
-        mix(q(pos.y));
-        mix(q(p->m_yVelocity));
-        uint64_t f = 0;
-        int i = 0;
-        for (bool b : {heldNow, p->m_isOnGround, p->m_isUpsideDown, p->m_isOnSlope, p->m_isDashing, p->m_touchingGround})
-            f |= static_cast<uint64_t>(b) << i++;
-        f |= static_cast<uint64_t>(sim::modeOf(p)) << 16;
+        mix(q(l.x));
+        mix(q(l.y));
+        mix(q(l.yv));
+        uint64_t f = l.held | l.ground << 1 | l.up << 2 | l.touching << 3;
         // Other modes than wave (past a portal): the press itself matters.
-        if (!p->m_isDart) {
-            for (bool b : {p->m_jumpBuffered, p->m_ringJumpedSincePress, p->m_statePreJump})
-                f |= static_cast<uint64_t>(b) << i++;
-            f |= static_cast<uint64_t>(p->m_stateJumpBuffered & 0xff) << 32;
-        }
+        if (l.mode != fast::Dart) f |= l.jump << 4 | l.pressRing << 5 | l.stRing << 6 | l.stJump << 7;
         mix(f);
-        mix(bitsOf(p->m_vehicleSize));
-        mix(bitsOf(p->m_playerSpeed));
         mixRecent(mix);
-        mixPortals(mix, t);
         return h;
     }
 
     // Press timings on orbs strictly between lo and hi.
     inline std::vector<int> orbCandidates(std::vector<int> orbs, int lo, int hi) {
+        if (orbs.empty()) return {};
         std::sort(orbs.begin(), orbs.end());
         orbs.erase(std::unique(orbs.begin(), orbs.end()), orbs.end());
         std::vector<int> out;
@@ -918,6 +993,68 @@ namespace look {
     struct Known { int best; int death; int depth; int reach; };
     struct RunEnd { int death; int reach; };
 
+    // A list lent from one search to the next, so that it's only allocated once.
+    template <class T> struct Lent {
+        static inline std::vector<std::vector<T>> spare;
+        std::vector<T> v;
+        Lent() { if (!spare.empty()) { v = std::move(spare.back()); spare.pop_back(); } }
+        ~Lent() { v.clear(); spare.push_back(std::move(v)); }
+        Lent(Lent const&) = delete;
+        Lent& operator=(Lent const&) = delete;
+    };
+
+    // State -> what's known about it. A plain table that's emptied by counting
+    // up a number and lent from one look-ahead to the next: the standard map
+    // made a little allocation for every state and cost more than the ticks
+    // themselves.
+    template <class T> class StateMap {
+        struct Slot { uint64_t key; uint32_t gen; T value; };
+        struct Table { std::vector<Slot> slots; uint32_t gen = 0; };
+        static inline std::vector<std::unique_ptr<Table>> spare;
+        std::unique_ptr<Table> t;
+        size_t used = 0;
+
+        static size_t place(uint64_t k, size_t mask) { return static_cast<size_t>((k * 0x9e3779b97f4a7c15ull) >> 32) & mask; }
+        // The slot of this key, or the empty one where it goes.
+        Slot& slot(uint64_t k) {
+            size_t const mask = t->slots.size() - 1;
+            size_t i = place(k, mask);
+            while (t->slots[i].gen == t->gen && t->slots[i].key != k) i = (i + 1) & mask;
+            return t->slots[i];
+        }
+        void refill(size_t size, auto&& keep) {
+            std::vector<Slot> old = std::move(t->slots);
+            uint32_t const was = t->gen;
+            t->slots.assign(size, Slot{0, 0, T{}});
+            t->gen = 1;
+            used = 0;
+            for (auto& o : old) if (o.gen == was && keep(o.value)) { slot(o.key) = Slot{o.key, 1, o.value}; ++used; }
+        }
+
+    public:
+        StateMap() {
+            if (spare.empty()) { t = std::make_unique<Table>(); t->slots.assign(4096, Slot{0, 0, T{}}); }
+            else { t = std::move(spare.back()); spare.pop_back(); }
+            clear();
+        }
+        ~StateMap() { spare.push_back(std::move(t)); }
+        StateMap(StateMap const&) = delete;
+        StateMap& operator=(StateMap const&) = delete;
+
+        void clear() {
+            used = 0;
+            if (++t->gen == 0) { for (auto& s : t->slots) s.gen = 0; t->gen = 1; }
+        }
+        T const* find(uint64_t k) { auto& s = slot(k); return s.gen == t->gen ? &s.value : nullptr; }
+        void set(uint64_t k, T const& v) {
+            if ((used + 1) * 2 > t->slots.size()) refill(t->slots.size() * 2, [](T const&) { return true; });
+            auto& s = slot(k);
+            if (s.gen != t->gen) { s.gen = t->gen; s.key = k; ++used; }
+            s.value = v;
+        }
+        void keepOnly(auto&& keep) { refill(t->slots.size(), keep); }
+    };
+
     // One decision's look-ahead. Holds the hidden player from construction
     // to destruction. The base path is "you don't change anything": the
     // button stays as the game has it now.
@@ -932,14 +1069,12 @@ namespace look {
         int horizon = kHorizon;    // ticks after an input that count as surviving
         int end = 0;               // ticks past this count as surviving (current question)
         bool cut = false;          // the last answer was cut short by the time limit
-        std::unordered_map<uint64_t, RunEnd> runEnd; // state -> how its no-change run ends
-        std::unordered_map<uint64_t, Known> memo; // state -> best result of a full search
+        StateMap<RunEnd> runEnd; // state -> how its no-change run ends
+        StateMap<Known> memo; // state -> best result of a full search
         bool recording = false;                   // plan(): note the follow-ups that work
         std::vector<std::pair<int, int>> chain;   // (tick, action) of the follow-ups found
 
-        // repress (diagnostics, the v2.1.25 way): start a held button by
-        // pressing it again instead of copying your press state as it is.
-        Engine(GJBaseGameLayer* gl, PlayerObject* p, bool held, int window, int h = kHorizon, bool repress = false)
+        Engine(GJBaseGameLayer* gl, PlayerObject* p, bool held, int window, int h = kHorizon)
             : startHeld(held), horizon(h) {
             if (!p || !sim::ensure(gl)) return;
             sim::running = true;
@@ -961,14 +1096,12 @@ namespace look {
                 sim::copyState(p);
                 if (float v = gl->m_gameState.m_timeModRelated; v > 0.f) sim::player->updateTimeMod(v, true);
             }
-            heldNow = false;
+            bool heldNow = false;
             sim::player->m_holdingButtons[static_cast<int>(PlayerButton::Jump)] = false;
             // Your button is already held: copy that as it is (copyState
             // brought the press state along). Pressing it again could fire an
             // orb you already used, jump, or make a spider teleport again.
-            if (held && repress && !p->m_isSpider) {
-                setButton(true);
-            } else if (held) {
+            if (held) {
                 sim::player->m_holdingButtons[static_cast<int>(PlayerButton::Jump)] = true;
                 heldNow = true;
             }
@@ -976,14 +1109,22 @@ namespace look {
                 arr->removeAllObjects();
                 if (p->m_touchingRings) arr->addObjectsFromArray(p->m_touchingRings);
             }
+            {
+                sim::WorldScope _ws;
+                fast::limits.set = false;
+                fast::shape.mode = 255;
+                readBack(heldNow, -1);
+                fast::startIndex(cur.x);
+                fast::lookForTurned(cur.x);
+            }
             startWave = p->m_isDart;
             ok = true;
             end = window + horizon;
             prof::PhaseGuard _ph(prof::PhBase);
             for (int u = 0; u <= window; ++u) {
                 save(snapAt(0, u));
-                basePos.push_back(sim::player->getPosition());
-                basePhys.push_back(sim::player->getPosition());
+                basePos.push_back(here());
+                basePhys.push_back(here());
                 baseEnd = u;
                 St st = step(held, u);
                 if (st == St::Died) { baseDeath = u; break; }
@@ -996,7 +1137,6 @@ namespace look {
             sim::used.clear();
             sim::contacts.clear();
             sim::source = nullptr;
-            sim::collect = false;
             sim::running = false;
         }
         Engine(Engine const&) = delete;
@@ -1064,31 +1204,31 @@ namespace look {
         // -1 if cut off by the time limit.
         int probe(int t) {
             prof::PhaseGuard _ph(prof::PhProbe);
-            std::vector<uint64_t> keys;
+            Lent<uint64_t> lent;
+            auto& keys = lent.v;
             int death = kSurvived;
-            bool held = heldNow;
-            bool wave = startWave && !inAfter && sim::player->m_isDart;
+            bool held = cur.held;
+            bool wave = startWave && !inAfter && (cur.mode == fast::Dart);
             for (int u = t; u < end; ++u) {
                 uint64_t k = stateKey(u);
-                auto it = runEnd.end();
-                { prof::Scope _m(prof::Maps); it = runEnd.find(k); }
-                if (it != runEnd.end()) {
-                    int dd = it->second.death;
+                RunEnd const* known = runEnd.find(k);
+                if (known) {
+                    int dd = known->death;
                     if (dd != kSurvived) { death = dd < end ? dd : kSurvived; break; }
-                    if (it->second.reach >= end) { death = kSurvived; break; }
+                    if (known->reach >= end) { death = kSurvived; break; }
                 }
                 keys.push_back(k);
                 St st = step(held, u);
                 if (st == St::Died) { death = u; break; }
                 if (st == St::Timeout) { cut = true; return -1; }
                 if (st == St::Unknown) break;
-                if (wave && !sim::player->m_isDart) {
+                if (wave && cur.mode != fast::Dart) {
                     if (u + 1 < end) death = afterPortal(u + 1, end);
                     if (death < 0) return -1;
                     break;
                 }
             }
-            { prof::Scope _m(prof::Maps); for (auto k : keys) runEnd[k] = {death, end}; }
+            for (auto k : keys) runEnd.set(k, {death, end});
             return death;
         }
 
@@ -1099,23 +1239,26 @@ namespace look {
         int every = 0;
         static constexpr int kRobotJump[] = {4, 8, 12, 17, 24, 34, 46, 60}; // ticks into a robot jump; it can rise for 60
         static constexpr int kLookAgainEvery = 2;
+        struct Cand { int k; int act; int death; };
 
         int search(int level, int t0, int last, int depthLeft) {
             prof::PhaseGuard _ph(prof::PhSearch);
-            bool held = heldNow;
+            bool held = cur.held;
             int n = 0, s = kSurvived, tail = -1, mergeAt = INT_MAX;
-            std::vector<int> orbs;
-            std::vector<uint64_t> keys, plain;
+            Lent<int> lentOrbs;
+            Lent<uint64_t> lentKeys, lentPlain;
+            auto& orbs = lentOrbs.v;
+            auto& keys = lentKeys.v;
+            auto& plain = lentPlain.v;
             for (int u = t0; u < end; ++u) {
                 uint64_t k = stateKey(u);
                 uint64_t mk = memoKey(k, last, u);
-                auto it = memo.end();
-                { prof::Scope _m(prof::Maps); it = memo.find(mk); }
-                bool valid = it != memo.end() && (it->second.best == kSurvived
-                    ? it->second.reach >= end
-                    : (it->second.depth >= depthLeft && it->second.reach <= end));
+                Known const* known = memo.find(mk);
+                bool valid = known && (known->best == kSurvived
+                    ? known->reach >= end
+                    : (known->depth >= depthLeft && known->reach <= end));
                 if (valid) {
-                    mergeAt = u; tail = it->second.best; s = it->second.death;
+                    mergeAt = u; tail = known->best; s = known->death;
                     break;
                 }
                 save(snapAt(level, n++));
@@ -1127,18 +1270,19 @@ namespace look {
                 if (st == St::Unknown) break;
                 if (touchingOrb()) orbs.push_back(u);
             }
-            if (!cut) { prof::Scope _m(prof::Maps); for (auto k : plain) runEnd[k] = {s, end}; }
+            if (!cut) for (auto k : plain) runEnd.set(k, {s, end});
             if (tail == kSurvived || (tail < 0 && s == kSurvived)) {
-                for (auto mk : keys) memo[mk] = {kSurvived, kSurvived, depthLeft, end};
+                for (auto mk : keys) memo.set(mk, {kSurvived, kSurvived, depthLeft, end});
                 return kSurvived;
             }
             int best = std::max(s, tail);
-            std::vector<std::pair<int, int>> results; // tick, best from that follow-up
+            Lent<std::pair<int, int>> lentResults;
+            auto& results = lentResults.v; // tick, best from that follow-up
 
             int stop = std::min(s, mergeAt); // candidates before this have snapshots
             if (depthLeft > 0 && !sim::overBudget()) {
-                struct Cand { int k; int act; int death; };
-                std::vector<Cand> cands;
+                Lent<Cand> lentCands;
+                auto& cands = lentCands.v;
                 auto add = [&](int k, int act) {
                     if (k < t0 || k >= stop) return;
                     if (act == 2 && k - 1 <= last) return;
@@ -1148,7 +1292,7 @@ namespace look {
                 int lo = last + 1;
                 // Wave gaps often need one exact tick: try every tick in the
                 // last stretch before the crash, closest first, then spaced out.
-                if (sim::player->m_isDart) {
+                if (cur.mode == fast::Dart) {
                     for (int k = s - 1; k >= lo && k >= s - kDenseTicks; --k) add(k, held ? 0 : 1);
                 }
                 for (int off : kOffsets) {
@@ -1159,10 +1303,10 @@ namespace look {
                 add(lo, held ? 0 : 1);
                 // Robot: when you let go sets how high it jumps, so that's
                 // worth trying all through the jump, however far the crash.
-                if (held && sim::player->m_isRobot) for (int off : kRobotJump) add(lo + off, 0);
+                if (held && (cur.mode == fast::Robot)) for (int off : kRobotJump) add(lo + off, 0);
                 if (every > 0) for (int k = lo + every; k < s; k += every) add(k, held ? 0 : 1);
                 for (int k : orbCandidates(orbs, last, stop)) {
-                    bool heldThen = levels[level][k - t0].held;
+                    bool heldThen = levels[level][k - t0].l.held;
                     add(k, heldThen ? 2 : 1);
                 }
                 // Plain runs first, then search the ones that live longer, best first.
@@ -1172,7 +1316,7 @@ namespace look {
                     c.death = probe(c.k);
                     if (c.death == kSurvived) {
                         if (recording) chain.push_back({c.k, c.act});
-                        for (auto mk : keys) memo[mk] = {kSurvived, kSurvived, depthLeft, end};
+                        for (auto mk : keys) memo.set(mk, {kSurvived, kSurvived, depthLeft, end});
                         return kSurvived;
                     }
                 }
@@ -1188,7 +1332,7 @@ namespace look {
                     int r = search(level + 1, c.k, c.k, depthLeft - 1);
                     results.push_back({c.k, r});
                     if (r == kSurvived) {
-                        for (auto mk : keys) memo[mk] = {kSurvived, kSurvived, depthLeft, end};
+                        for (auto mk : keys) memo.set(mk, {kSurvived, kSurvived, depthLeft, end});
                         return kSurvived;
                     }
                     if (recording) chain.pop_back();
@@ -1205,7 +1349,7 @@ namespace look {
                 for (int i = static_cast<int>(keys.size()) - 1; i >= 0; --i) {
                     int u = t0 + i;
                     while (j > 0 && results[j - 1].first >= u) suffix = std::max(suffix, results[--j].second);
-                    memo[keys[i]] = {suffix, s, depthLeft, end};
+                    memo.set(keys[i], {suffix, s, depthLeft, end});
                 }
             }
             return best;
@@ -1231,7 +1375,6 @@ namespace look {
             if (dpNxt.size() < cap) dpNxt.resize(cap);
             if (dpPool.size() < cap * 2) dpPool.resize(cap * 2);
             save(dpCur[0]);
-            if (!dpCur[0].cp) return Res::Unknown;
             size_t n = 1;
             bool pruned = false;
             std::vector<uint64_t> seen;
@@ -1252,9 +1395,8 @@ namespace look {
                         uint64_t key = dpKey(u + 1);
                         if (std::find(seen.begin(), seen.end(), key) != seen.end()) continue;
                         save(dpPool[m]);
-                        if (!dpPool[m].cp) return Res::Unknown;
                         seen.push_back(key);
-                        ys.push_back({sim::player->getPosition().y, m});
+                        ys.push_back({cur.y, m});
                         ++m;
                     }
                 }
@@ -1326,10 +1468,9 @@ namespace look {
                     }
                     if (m >= poolN) return false;
                     save(dpPool[m]);
-                    if (!dpPool[m].cp) return false;
                     reachPool[m] = mask;
                     seen.push_back({key, m});
-                    ys.push_back({sim::player->getPosition().y, m});
+                    ys.push_back({cur.y, m});
                     ++m;
                     return true;
                 };
@@ -1414,15 +1555,15 @@ namespace look {
                 if (st == St::Timeout) return -1;
                 if (st == St::Died) return n;
                 if (st == St::Unknown) return enough; // can't be followed: assume it's fine
-                if (!sim::player->m_isDart) {         // through a portal: can you still get through there?
+                if (cur.mode != fast::Dart) {         // through a portal: can you still get through there?
                     int a = afterPortal(u + 1, last(u + 1, need));
                     return a < 0 ? -1 : a == kSurvived ? enough : n;
                 }
                 int f = u + 1;                        // the next click lands here
                 if (f < soonest) continue;
-                heldNow = !target;
+                cur.held = !target;
                 uint64_t key = dpKey(f);
-                heldNow = target;
+                cur.held = target;
                 auto it = lines.find(key);
                 if (it == lines.end() || (it->second.death == kSurvived && it->second.seen < f + need)) {
                     save(back);
@@ -1433,7 +1574,7 @@ namespace look {
                         if (s2 == St::Timeout) return -1;
                         if (s2 == St::Died) { dies = v; break; }
                         if (s2 == St::Unknown) { v = INT_MAX / 2; break; }
-                        if (!sim::player->m_isDart) {
+                        if (cur.mode != fast::Dart) {
                             int a = afterPortal(v + 1, last(v + 1, need));
                             if (a < 0) return -1;
                             if (a == kSurvived) v = INT_MAX / 2; else dies = a;
@@ -1479,6 +1620,7 @@ namespace look {
             prof::PhaseGuard _ph(prof::PhOrbFire);
             if (!has(d)) return -1;
             load(levels[0][d]);
+            bringUp(); // ringUses is the player's
             size_t before = sim::ringUses.size();
             sim::curTick = d;
             setButton(true);
@@ -1501,7 +1643,7 @@ namespace look {
             end = d + horizon;
             int t = startAt(d, target, tap);
             if (t < 0) return cut ? Res::Unknown : Res::No;
-            int followUps = sim::player->m_isDart ? kWaveFollowUps : kMaxFollowUps;
+            int followUps = (cur.mode == fast::Dart) ? kWaveFollowUps : kMaxFollowUps;
             sim::enteredWave = false;
             int r = search(1, t, last == INT_MIN ? t : last, followUps);
             // Wave behind a portal needs as many clicks as wave always does:
@@ -1523,7 +1665,7 @@ namespace look {
             auto soft = sim::softDeadline;
             auto mine = sim::Clock::now() + std::chrono::microseconds(static_cast<long long>(sim::budgetUs() * share));
             // What the first search gave up on must be searched again.
-            std::erase_if(memo, [](auto const& kv) { return kv.second.best != kSurvived; });
+            memo.keepOnly([](Known const& k) { return k.best == kSurvived; });
             sim::softDeadline = std::min(soft, mine);
             every = kLookAgainEvery;
             end = d + horizon;
@@ -1576,7 +1718,7 @@ namespace look {
                 // a re-press (action 2) lets go on the tick before
                 bool w = want;
                 if (i < acts.size() && acts[i].second == 2 && acts[i].first == u + 1) w = false;
-                out.push_back(sim::player->getPosition());
+                out.push_back(here());
                 if (step(w, u) != St::Alive) break;
             }
             return out;
@@ -1590,7 +1732,7 @@ namespace look {
             prof::PhaseGuard _ph(prof::PhNoEffect);
             if (!has(d) || sim::overBudget()) return false;
             load(levels[0][d]);
-            bool before = heldNow;
+            bool before = cur.held;
             if (before == target) return false;
             for (int u = d; u < d + len; ++u) {
                 // Your path without the input ends (a crash) before we've
@@ -1598,7 +1740,7 @@ namespace look {
                 if (u + 1 >= static_cast<int>(base.size())) return false;
                 St st = step((u == d || !tap) ? target : before, u);
                 if (st != St::Alive) return false;
-                if (ccpDistance(sim::player->getPosition(), base[u + 1]) > 0.01f) return false;
+                if (ccpDistance(here(), base[u + 1]) > 0.01f) return false;
             }
             return true;
         }
@@ -1612,17 +1754,15 @@ namespace look {
             for (int u = 0; u < d; ++u) { tr.pos.push_back(basePos[u]); tr.phys.push_back(basePhys[u]); }
             load(levels[0][d]);
             setButton(target);
-            sim::collect = true;
             sim::killer = nullptr;
             sim::deathHow = "";
             for (int u = d; u < len; ++u) {
-                tr.pos.push_back(sim::player->getPosition());
-                tr.phys.push_back(sim::player->getPosition());
+                tr.pos.push_back(here());
+                tr.phys.push_back(here());
                 St st = step(target, u);
                 if (st == St::Died) { tr.death = u; break; }
                 if (st != St::Alive) break;
             }
-            sim::collect = false;
             return tr;
         }
     };

@@ -147,13 +147,12 @@ namespace {
     // Three guesses at how the game applies your input, checked side by side:
     // 0 = as the look-ahead does it now, 1 = the change lands one tick later,
     // 2 = starting held without pressing the button again.
-    constexpr int kVariants = 3;
     struct Prediction {
         GJBaseGameLayer* layer = nullptr;
         int serial = -1;
         int start = 0;
-        std::vector<CCPoint> pos[kVariants];
-        int firstOff[kVariants] = {};
+        std::vector<CCPoint> pos;
+        int firstOff = -1;
         int death = INT_MAX;
         std::string killer;
         bool reported = false;
@@ -162,8 +161,8 @@ namespace {
     // Tallies for the debug log.
     struct Stats {
         int predictions = 0;
-        int matched[kVariants] = {};      // stayed within 1 unit for 10+ ticks
-        int offAt1[kVariants] = {};       // off by the first tick
+        int matched = 0;      // stayed within 1 unit for 10+ ticks
+        int offAt1 = 0;       // off by the first tick
         std::map<std::string, int> steps; // player updates per processCommands, and dt
         int interp = 0, interpChecks = 0; // node position != physics position
         int falseDeaths = 0;              // hidden player crashed, you lived
@@ -351,8 +350,8 @@ namespace {
         if (pr.layer != layer || pr.serial != g_inputSerial) return " [no prediction from your last input]";
         int rel = g_tick - pr.start;
         std::string d = pr.death == INT_MAX ? "no crash within the predicted stretch" : fmt::format("crash predicted {} ticks after it", pr.death);
-        std::string off = pr.firstOff[0] < 0 ? "path matched until the end" : pr.firstOff[0] >= 1000 ? "path matched all the way" :
-            fmt::format("path left yours {} ticks after it", pr.firstOff[0]);
+        std::string off = pr.firstOff < 0 ? "path matched until the end" : pr.firstOff >= 1000 ? "path matched all the way" :
+            fmt::format("path left yours {} ticks after it", pr.firstOff);
         return fmt::format(" [your last input was {} ticks ago; {}; {}]", rel, d, off);
     }
 
@@ -491,6 +490,11 @@ namespace {
             for (int i = 0; i < prof::kPhases; ++i)
                 if (prof::phaseSteps[i]) ph += fmt::format(" {} {} ({:.0f}%);", prof::phaseNames[i], prof::phaseSteps[i], all ? 100.0 * prof::phaseSteps[i] / all : 0.0);
             plog::info("PIB steps by phase, input decisions only ({} in all):{}", all, ph);
+            std::string checks;
+            for (int i = 0; i < fast::kModes; ++i)
+                if (fast::checked[i]) checks += fmt::format(" {} {} of {}{};", fast::modeNames[i], fast::differed[i], fast::checked[i], fast::off[i] ? " (switched off)" : "");
+            plog::info("PIB quick ticks: {} quick, {} by the game's code; self-check, how many differed:{}{}", fast::quickTicks, fast::fullTicks, checks,
+                fast::report[0] ? std::string(" first difference: ") + fast::report : std::string());
             plog::info("PIB log cost: {}", plog::takeStats());
             plog::info("PIB death verdicts so far: yours {}, held {}, mod {}, beyond look-ahead {}, unknown {}", g_verdicts.yours, g_verdicts.held, g_verdicts.mod, g_verdicts.beyond, g_verdicts.unknown);
             prof::reset();
@@ -1418,7 +1422,6 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             if (sim::classify(o) != sim::Kind::Keep) continue;
             if (o->m_objectType == GameObjectType::Breakable && sim::wasUsed(o)) continue; // it broke this one
             keep.push_back(o);
-            if (sim::collect && sim::isObstacle(o)) sim::seen.insert(o);
             if (o->m_objectType != GameObjectType::TeleportPortal) continue;
             // The game checks the rest against where a teleport portal put
             // you. A new call does that: it asks for your box again.
@@ -1559,19 +1562,18 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             int rel = g_tick - pr.start;
             CCPoint real = p->getPosition();
             bool any = false;
-            for (int v = 0; v < kVariants; ++v) {
-                if (pr.firstOff[v] >= 0) continue;
-                if (rel >= static_cast<int>(pr.pos[v].size())) { pr.firstOff[v] = 1000; continue; }
-                if (ccpDistance(pr.pos[v][rel], real) > 1.f) pr.firstOff[v] = rel;
+            if (pr.firstOff < 0) {
+                if (rel >= static_cast<int>(pr.pos.size())) pr.firstOff = 1000;
+                else if (ccpDistance(pr.pos[rel], real) > 1.f) pr.firstOff = rel;
                 else any = true;
             }
-            if (!pr.reported && pr.firstOff[0] >= 0 && pr.firstOff[0] < 1000) {
+            if (!pr.reported && pr.firstOff >= 0 && pr.firstOff < 1000) {
                 plog::warn("PIB check: the hidden player's path left yours {} ticks after your last input "
-                    "(you at {:.2f},{:.2f}, it at {:.2f},{:.2f})", pr.firstOff[0], real.x, real.y,
-                    pr.pos[0][pr.firstOff[0]].x, pr.pos[0][pr.firstOff[0]].y);
+                    "(you at {:.2f},{:.2f}, it at {:.2f},{:.2f})", pr.firstOff, real.x, real.y,
+                    pr.pos[pr.firstOff].x, pr.pos[pr.firstOff].y);
                 pr.reported = true;
             }
-            if (pr.death != INT_MAX && rel == pr.death + 1 && (pr.firstOff[0] < 0 || pr.firstOff[0] == 1000)
+            if (pr.death != INT_MAX && rel == pr.death + 1 && (pr.firstOff < 0 || pr.firstOff == 1000)
                 && !p->m_isDead) {
                 ++st.falseDeaths;
                 plog::warn("PIB check: the hidden player crashed {} ticks after your last input{}, but you're still alive",
@@ -1579,10 +1581,8 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             }
             if (rel >= kTrack || !any) {
                 ++st.predictions;
-                for (int v = 0; v < kVariants; ++v) {
-                    if (pr.firstOff[v] < 0 || pr.firstOff[v] >= kTrack) ++st.matched[v];
-                    if (pr.firstOff[v] == 1) ++st.offAt1[v];
-                }
+                if (pr.firstOff < 0 || pr.firstOff >= kTrack) ++st.matched;
+                if (pr.firstOff == 1) ++st.offAt1;
                 pr.done = true;
             }
             return;
@@ -1594,26 +1594,16 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         pr.layer = this;
         pr.serial = g_inputSerial;
         pr.start = g_tick;
-        for (int v = 0; v < kVariants; ++v) pr.firstOff[v] = -1;
         sim::startClock(3000, 4000);
         {
             look::Engine e(this, p, held, 0, h);
             if (e.ok) {
                 look::Trace tr = e.trace(0, held, h);
-                pr.pos[0] = std::move(tr.pos);
-                if (g_in.active && g_in.hid.empty()) g_in.hid = pr.pos[0];
+                pr.pos = std::move(tr.pos);
+                if (g_in.active && g_in.hid.empty()) g_in.hid = pr.pos;
                 pr.death = tr.death;
                 pr.killer = deathInfo();
             }
-        }
-        {
-            // the same path stepped straight through, without loading a snapshot
-            look::Engine e(this, p, held, h - 1, h);
-            if (e.ok) pr.pos[1] = e.basePos;
-        }
-        {
-            look::Engine e(this, p, held, 0, h, true);
-            if (e.ok) pr.pos[2] = e.trace(0, held, h).pos;
         }
         CCPoint np = p->getPosition();
         ++st.interpChecks;
@@ -1626,11 +1616,9 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         st.lastLog = g_tick;
         std::string steps;
         for (auto const& [k, n] : st.steps) steps += fmt::format(" [{}: {}]", k, n);
-        plog::info("PIB stats: {} predictions; matched 10 ticks: as-is {}, without reloading {}, old re-press {}; "
-            "off on the first tick: {}, {}, {}; node position differs from physics position {}/{}; "
+        plog::info("PIB stats: {} predictions; matched {}; off on the first tick: {}; node position differs from physics position {}/{}; "
             "player updates per tick:{}; hidden player wall/block deaths: {}; hidden crashes you lived through: {}",
-            st.predictions, st.matched[0], st.matched[1], st.matched[2],
-            st.offAt1[0], st.offAt1[1], st.offAt1[2], st.interp, st.interpChecks, steps,
+            st.predictions, st.matched, st.offAt1, st.interp, st.interpChecks, steps,
             sim::wallDeaths, st.falseDeaths);
         sim::wallDeaths = 0;
         st = Stats{};

@@ -1,3 +1,7 @@
+# v2.4.0
+- The look-ahead is faster, so it runs out of time less often. Most of the hidden player's ticks are now worked out by the mod itself instead of by the game's own code, which gives the same result for less work.
+- The mod keeps comparing some of those ticks with the game's own. If they ever differ, that game mode goes back to the game's code until you restart.
+
 # v2.3.5
 - Fixed: a wave input that waits for the first tick past an edge now takes a later one, up to 4 ticks further, if that one gets through and the first would still crash. At a gravity portal, the mod could let go one tick before the tick that goes in.
 - Wave: also when the crash is further off than 0.25 seconds, an input waits up to 4 ticks if that turns the crash into getting through.
