@@ -215,6 +215,9 @@ namespace {
         unsigned held = 0; // one bit per wave input, newest first: did it have to wait? Kept over deaths.
         void addHeld(bool h) { held = held << 1 | (h ? 1u : 0u); }
         bool oftenEarly() const { return std::popcount(held & 63u) >= 2; } // 2 of the last 6
+        // The last input is the first one in a while.
+        bool fresh() const { return t.size() < 2 || t.back() - t[t.size() - 2] > kFresh; }
+        static constexpr int kFresh = 30;
         void add(int tick) {
             if (!t.empty() && tick < t.back()) t.clear();
             t.push_back(tick);
@@ -596,6 +599,7 @@ namespace {
 constexpr int kNextSoonest = 13;   // fast spam, Shift Fast Spam on: a next click sooner than this isn't counted on
     constexpr int kPastFirstWait = 4;  // after a wait up to this, go one tick past the first one that works
     constexpr int kFastRhythm = 18, kNextSoonestFast = 6; // fast spam: a usual gap up to this. With that setting off, this soon counts
+    constexpr int kSpamSpare = 2;      // ... and how close to a wall it turns
     constexpr int kBeatMin = 3, kBeatLook = 48; // spam corridors: fastest clicks tried, ticks they must last
     constexpr int kLongDelay = 12, kFewClicks = 3; // what the log calls a long delay / hardly any next click
     constexpr long long kNudgeUs = 1500; // extra time to look at the next ticks when unsure
@@ -1400,6 +1404,25 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         }
         int const W = std::min(window, e.baseEnd); // the Buffer Window is the only limit
 
+        // The first tick that gets past something only just gets past it. One
+        // more leaves space on both sides, if the two after it are as good.
+        // Two more, or one after a long wait, cost more than they gave: your
+        // next click then comes too late (tests/play.cpp, v2.5.2).
+        auto centered = [&](int d) {
+            if (d > kPastFirstWait || d + 2 > W) return d;
+            for (int t : {d + 1, d + 2})
+                if (room(t) < room(d) || count(t) < count(d)) return d;
+            return d + 1;
+        };
+        // Holding on that works wins (Nathan's interview): the first tick in
+        // the Buffer Window that gets all the way through on its own.
+        int const reach = farGap();
+        // Not when you have a rhythm and this input lasts past your next one
+        // anyway: then you aren't holding on (weaving got worse).
+        if (room0 <= reach && (usual == 0 || room0 < usual + kRhythmSpare) && setting<bool>("hold-through"))
+            for (int d = 1; d <= W && room(d) >= 0; ++d)
+                if (room(d) == kSurvived) return done(centered(d), WaveOneGo, fmt::format("one {} from then on gets through, now you'd crash in {} ticks", what, room0));
+
         // The first tick up to `most` where the crash jumps further away.
         auto edge = [&](int most, int gain, int least) {
             for (int d = 1; d <= most; ++d) {
@@ -1425,16 +1448,14 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         };
         auto const edgeText = fmt::format("it runs into an edge in {} ticks, from then on it gets past it", room0);
 
-        // The first tick that gets past something only just gets past it. One
-        // more leaves space on both sides, if the two after it are as good.
-        // Two more, or one after a long wait, cost more than they gave: your
-        // next click then comes too late (tests/play.cpp, v2.5.2).
-        auto centered = [&](int d) {
-            if (d > kPastFirstWait || d + 2 > W) return d;
-            for (int t : {d + 1, d + 2})
-                if (room(t) < room(d) || count(t) < count(d)) return d;
-            return d + 1;
-        };
+        // The first click of a spam: no rhythm to go by yet, but the corridor
+        // is so narrow that only a spam gets through. Then the click goes when
+        // you're about as close to this wall as a steady spam comes to each.
+        if (c0 < kNextEnough && room0 <= kFastRhythm && g_clicks.fresh() && setting<bool>("spam-first-click")) {
+            int const at = e.baseEnd < window ? e.baseEnd - kSpamSpare : 0; // the wall is within the window
+            if (at > 1 && at <= W && at + kSpamSpare + room0 <= kFastRhythm && e.beat(at, target, kBeatMin, kFastRhythm, kBeatLook) > 0)
+                return done(at, WaveSpam, fmt::format("only a spam gets through here, and this is where it starts (you'd hit the other side in {} ticks)", room0));
+        }
         // 1. Hardly any next click would save you: wait for the first tick
         //    that leaves enough of them, or the one that leaves the most.
         if (c0 < kNextEnough) {
@@ -1444,16 +1465,6 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             // the way through is an edge 10 ticks later.
             int const d = edge(W, kEdgeGain, kEdgeRoom);
             if (d > 0) return done(centered(onward(d)), WaveEdge, edgeText);
-            // The first click of a spam: no rhythm to go by yet, but the
-            // corridor zig-zags so fast that only a spam gets through. Then
-            // the click waits for the first tick a steady one can start on.
-            if (usual == 0 && setting<bool>("spam-first-click") && e.beat(0, target, kBeatMin, kFastRhythm, kBeatLook) == 0) {
-                for (int d = 1; d <= W && count(d) >= 0 && count(d) < kNextEnough; ++d) {
-                    int const gap = e.beat(d, target, kBeatMin, kFastRhythm, kBeatLook);
-                    if (gap < 0) break;
-                    if (gap > 0) return done(d, WaveSpam, fmt::format("only a spam gets through here, and one can start from then on (a click every {} ticks)", gap));
-                }
-            }
             int best = 0;
             for (int d = 1; d <= W; ++d) {
                 int c = count(d);
@@ -1465,6 +1476,12 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
             if (best > 0 && cb >= c0 + kNextGain)
                 return done(best, WaveFew, fmt::format("from now only {} ticks work for your next click, from then on {}{} (crash in {} without one)",
                     c0, cb, cb >= kNextEnough ? "+" : "", room0));
+            // Nothing saves you from now, and only a tick or two from later:
+            // still better than none. Not in the middle of a spam.
+            if (c0 == 0 && cb > 0 && !fast && e.beat(0, target, kBeatMin, kFastRhythm, kBeatLook) == 0 && e.savable(0, target) == Res::No)
+                for (int d = 1; d <= best; ++d)
+                    if (count(d) > 0 && e.savable(d, target) == Res::Yes)
+                        return done(d, WaveFew, fmt::format("from now no next click saves you, from then on {} tick(s) do", count(d)));
             // Clicked very early for one long hold (Nathan's wave test 1):
             // further out, only a tick that gets through on its own counts.
             for (int d = W + 1; d <= std::min(window, e.baseEnd) && !sim::overBudget(); ++d)
@@ -1482,7 +1499,6 @@ class $modify(PIBGameLayer, GJBaseGameLayer) {
         //    for them it reaches a bit further (v2.2.1).
         bool const early = g_clicks.oftenEarly();
         int const spare = early && usual >= kSpamGap ? kRhythmSpareEarly : kRhythmSpare;
-        int const reach = farGap();
         if (room0 <= reach && (usual == 0 || room0 < usual + spare)) {
             // The sooner the crash, the more a move is worth.
             bool const soon = room0 < std::max(usual, kSoonCrash);
