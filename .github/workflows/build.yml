@@ -8,6 +8,33 @@ on:
   pull_request:
 
 jobs:
+  # Plays the mod's real code on made-up levels and fails if it stops helping.
+  offline-tests:
+    name: Offline tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: g++ -O2 -std=c++23 -fno-access-control -DPIB_OFFLINE -Itests/stub -Isrc tests/play.cpp -o play
+      - name: Play
+        run: ./play 40 24
+
+  # Every mode, portal, orb, pad, dash and slope, judged by the game and the design rules.
+  # The mod's code may not be written by whoever writes these.
+  every-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    name: Every test (${{ matrix.part }} of 4)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: g++ -O2 -w -std=c++23 -fno-access-control -DPIB_OFFLINE -Itests/stub -Isrc tests/check.cpp -o check
+      - name: Test
+        run: ./check -part ${{ matrix.part }}/4
+
   build:
     strategy:
       fail-fast: false

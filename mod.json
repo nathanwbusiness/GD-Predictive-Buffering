@@ -5,7 +5,7 @@
 	},
 	"id": "nathan.predictive-input-buffer",
 	"name": "Predictive Input Buffering",
-	"version": "v2.1.29",
+	"version": "v2.7.9",
 	"developer": "Nathan",
 	"description": "You stay in control: the mod only steps in when an input would get you killed or was clearly early.",
 	"tags": [
@@ -41,11 +41,107 @@
 				"input": true
 			}
 		},
+		"wave-spam": {
+			"type": "bool",
+			"name": "Wave Spam",
+			"description": "While you spam in wave, the mod <cr>clicks for you</c> when your own clicks would crash. Everything that would survive goes through exactly as you click it. Only at the last moment, when waiting longer would kill you, it presses or lets go for you, and your next click gives the button back. It stops when you stop spamming.",
+			"default": false
+		},
+		"wave-let-go": {
+			"type": "bool",
+			"name": "Let Go for You",
+			"description": "Wave: when you hold and that would crash, the mod <cr>lets go for you</c> on the last tick that still gets you away. It then stays let go until you press again.",
+			"default": false
+		},
+		"ship-straight-fly": {
+			"type": "bool",
+			"name": "Ship Straight Fly",
+			"description": "While you tap to keep the ship at one height, the mod <cr>flies for you</c> when your own taps would crash. Taps that would survive go through exactly as you make them. Only at the last moment it takes the button and holds the ship level, and your next tap gives it back. It leaves climbing, diving and normal flying alone.",
+			"default": false
+		},
+		"shift-fast-spam": {
+			"type": "bool",
+			"name": "Shift Fast Spam",
+			"description": "Wave: in a fast, tight spam, delay most of your clicks by a few ticks when that gives you more room. You will feel it. Off: your rhythm is mostly left alone.",
+			"default": false
+		},
+		"wave-wait": {
+			"type": "int",
+			"name": "Longest Wave Wait",
+			"description": "Wave: how many ticks your click or release waits at most, 8 ticks is 33 ms. Higher saves very early clicks for one long hold, but spoils good clicks more often. It never waits longer than the Buffer Window. After a pause, into portals, and where your earlier tries say so, it may still wait up to the Buffer Window.",
+			"default": 8,
+			"min": 1,
+			"max": 120
+		},
+		"unsure-delay": {
+			"type": "int",
+			"name": "Unsure Delay",
+			"description": "When the look-ahead runs out of time, the mod may still delay your input by up to this many ticks if that looks clearly better. 0: your timing always wins then.",
+			"default": 2,
+			"min": 0,
+			"max": 8
+		},
 		"debug-graph": {
 			"type": "bool",
 			"name": "Debug Graph",
-			"description": "While you play, draw one dot per tick of the buffer window along your upcoming path: <cg>green</c> where your next input (a press, or a release while you hold) would do something and let you survive, brighter for longer, <cr>red</c> where it wouldn't, <cy>yellow</c> where a click would change nothing (in the air with no orb, for example), <cb>blue</c> where the mod would hold your input: you'd survive only by clicking again soon after, and a later tight gap (8 ticks or fewer) gets through with one input, or you'd hit a wall within 8 ticks, or the click held up to the next obstacle and then released would end up on the same path as not clicking (the mod waits for a tick where it matters), grey where the look-ahead ran out of time. The bottom-left corner shows why the mod last held or sent an input, and the same goes to the Geode log. Costs some FPS. It also writes what killed the hidden look-ahead player, and warns in the log when its prediction didn't match what really happened to you.",
+			"description": "While you play, draw one dot per tick of the buffer window along your upcoming path. Each dot is a click on that tick: <cg>green</c> if you hold from there and live, orange if you live only with more clicks after it, <cr>red</c> if you die whatever you do, <cy>yellow</c> if the click changes nothing, grey if the look-ahead can't tell. The <cl>white ring</c> is where the mod would send a click you make now. The bottom-left corner says why the mod last held or sent an input, and the Geode log gets the details. Costs some FPS.",
 			"default": false
+		},
+		"verbose-log": {
+			"type": "bool",
+			"name": "Verbose Log",
+			"description": "For debugging: write a detailed line to the Geode log for every wave input (where you were, how long you would last from each tick, how many ticks your next click could use, and the decision), plus how you died. Leave it off when you are not collecting logs.",
+			"default": false
+		},
+		"dont-touch-title": {
+			"type": "title",
+			"name": "Don't Touch"
+		},
+		"wave-click-limit": {
+			"type": "int",
+			"name": "Shortest Wave Click",
+			"description": "When the mod checks if you can still save a wave input, it only counts on clicks and let-gos that last at least this many ticks. 8 ticks is 33 ms. 1 counts on any click, however quick.",
+			"default": 8,
+			"min": 1,
+			"max": 30
+		},
+		"limit-all-modes": {
+			"type": "bool",
+			"name": "Shortest Click in Every Mode",
+			"description": "Use Shortest Wave Click in the other modes too. Off: there, any click counts.",
+			"default": false
+		},
+		"hold-through": {
+			"type": "bool",
+			"name": "Holding On Wins",
+			"description": "Wave: if you'd crash by holding on, but a delay gets you clearly further, delay, even if you could still save yourself with a click in time. Off: such a delay is at most 8 ticks (12 if you often click early).",
+			"default": true
+		},
+		"far-gap": {
+			"type": "int",
+			"name": "Far Gap Distance",
+			"description": "Wave: how far ahead a crash may be, in ticks, and still delay your input by more than 4 ticks. 60 ticks is a quarter of a second.",
+			"default": 60,
+			"min": 0,
+			"max": 150
+		},
+		"spam-first-click": {
+			"type": "bool",
+			"name": "Help the First Spam Click",
+			"description": "Wave: where only a spam gets through, delay an early first click to the first tick a steady spam can start on.",
+			"default": true
+		},
+		"remember-clicks": {
+			"type": "bool",
+			"name": "Remember Your Clicks",
+			"description": "Wave: the mod remembers where you clicked in earlier tries of this level, up to the point you got past. That tells it whether a click is early or just right. It never copies a click, and it forgets them when you play another level.",
+			"default": true
+		},
+		"find-cases": {
+			"type": "bool",
+			"name": "Log New Cases",
+			"description": "Write a short line to the Geode log when something comes up that the mod's rules don't settle, and how it ended. These become new questions about what the mod should do.",
+			"default": true
 		}
 	}
 }

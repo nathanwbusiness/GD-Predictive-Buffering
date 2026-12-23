@@ -7,25 +7,35 @@ A press goes straight through if you can still be saved after it, by a later cli
 
 If you let go before a held press was sent, it still lands as a tap on that tick. Releases always go straight through, so the mod never holds longer than you.
 
-## Wave
-For every tick in the Buffer Window, the mod works out how long you'd survive if your input landed there. Presses and releases follow the same rules:
+**Orbs:** a click a little before an orb waits until you reach the orb. If you keep holding, nothing changes. If it was a quick tap, it still hits the orb instead of being lost on the way.
 
-- **The input would kill you**: it waits for the tick that survives longest.
-- **A later tick gets past the spot where your input would crash, through the same opening**: it waits for that tick. That's an early click into a gap. "Same opening" means no block or spike sits between the two paths. If the later tick would take a different route, yours wins.
-- **Anything else goes straight through.** Waiting only to hit the same wall a bit later doesn't count, so in open space and straight sections you have full freedom.
+## Wave
+Your click goes through when you make it, unless moving it makes your *next* click easier:
+
+- **Hardly any next click could save you**: it waits for the first tick that leaves you enough time for the next one.
+- **You're a few ticks early for a gap**: it waits until the click gets past the edge it would hit now.
+- **Anything else is yours.** Spamming, open space, curves and gentle slopes go through as you play them. If you have a steady rhythm and the click lasts past your next one, the mod leaves it alone.
+
+Presses and releases follow the same rules.
 
 ## Robot and ship
-Presses work like cube: straight through unless nothing could save you. Releases work like wave.
+Presses work like cube. A release waits only if letting go now would kill you, and in robot also if you're a few ticks early for a tight gap.
 
 ## Dash orbs
-While you're dashing, in any mode, releases work like wave, and the mod can end the dash for you (see below). A press onto a dash orb works like cube.
+Letting go of a dash waits if it would drop you into a crash right now. A press onto a dash orb works like cube.
 
-## Letting go for you
-In robot, ship and wave, and in any mode while dashing: if you're holding, letting go is the only way to survive, and letting go right now clearly survives, the mod lets go for you on the latest tick that still works. It never presses for you, so to go back up you let go and press again.
+The mod never presses or lets go for you, unless you turn on Let Go for You, Wave Spam or Ship Straight Fly (all off by default). Otherwise it only moves an input you made, and only later.
 
 ## Settings
 - **Enabled**, and **Toggle Hotkey** (F8) to switch it on or off during a level.
 - **Buffer Window**: how far an input may be moved, in physics ticks (240 per second, the same on every PC). The time it covers is shown under the name. Default 16 ticks (about 67 ms), up to 120 ticks (half a second).
-- **Debug Graph**: dots along your upcoming path for each tick in the window, green where your next input would survive and red where it wouldn't, plus a note in the bottom-left corner saying why the mod last held or sent an input.
+- **Let Go for You** (off by default): when you hold in wave and that would crash, the mod lets go on the last tick that still gets you away. Press again to go on.
+- **Wave Spam** and **Ship Straight Fly** (off by default): while you spam in wave, or tap to keep the ship level, the mod takes over at the last moment when your own clicks would crash. It hands back on your next click and stops when you stop.
+- **Longest Wave Wait** (8 ticks): how long a wave click or release waits at most. Higher saves very early clicks for one long hold, but spoils good clicks more often.
+- **Shift Fast Spam** (off by default) and **Unsure Delay**.
+- **Debug Graph**: dots along your upcoming path, one per tick in the window. Green: hold from there and you live. Orange: you live only with more clicks. Red: dead whatever you do. Yellow: the click changes nothing. The white ring is where the mod would send a click you make now.
+- **Don't Touch**: the settled ones, closed at first. One of them is **Remember Your Clicks**: the mod uses where you clicked in earlier tries to tell an early click from a good one. It never copies a click.
+
+The look-ahead goes through mode, gravity, size, speed and teleport portals. It stops at dual portals.
 
 Platformer levels, and dual mode where one button moves both players, are left alone.

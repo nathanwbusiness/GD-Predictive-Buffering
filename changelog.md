@@ -1,3 +1,126 @@
+# v2.7.9
+- **Let Go for You** holds on for as long as your next click could still save you, so it no longer lets go before you would have yourself. It also sees every crash in time now.
+
+# v2.7.8
+- **New setting: Let Go for You** (off by default). When you hold in wave and that would crash, the mod lets go for you on the last tick that still gets you away. It then stays let go until you press again.
+- The log now says whether the mod was on.
+
+# v2.7.7
+- **Wave clicks wait less.** Long waits spoiled good clicks more often than they saved early ones. A wave input now waits at most 8 ticks, and longer only when your next click would have little room, when it takes you into a portal, or when your earlier tries say so. **Longest Wave Wait** changes those 8 ticks; set it as high as the Buffer Window for no extra limit.
+- **Remember Your Clicks.** The mod remembers where you clicked in earlier tries of a level, up to the point you got past. That tells it whether a click is early or just right. It never copies a click. If you crash after going by an old click, it forgets that one. You can turn it off.
+- **Spamming over spikes** (Ashley Wave Trials 2 at 0.8%): your rhythm is left alone much more often. While you spam fast, a click only waits if that makes the spam itself last longer.
+- **Don't Touch**: the settings that are settled moved into their own section, closed when you open the settings.
+
+# v2.7.6
+- **Ship Straight Fly steps in on your last safe tick.** It now works out for how long it could still keep the ship level, and only takes over when that runs out. Before, it often noticed too late, mostly at the first spikes of a corridor.
+- It no longer stops in the middle of a corridor because your last clicks went up or down.
+- A click of yours that would crash gets held back also when a very quick next click could have saved it.
+- Climbs, dives and curves you get through yourself stay untouched, and it takes less than a third of the time per tick.
+
+# v2.7.5
+- **Portals: traps and the ones you're meant to take.** v2.7.3 counted every portal with another of its kind close by as a trap, also two or three in a row that you have to go into. Now a portal out of the wave only counts as a trap if you could stay a wave and get on, and the portal leads nowhere. That also catches trap portals with other spacing.
+
+# v2.7.4
+- **Wave Spam stops when you stop.** After your last click it leaves the button where you have it whenever that takes you through an opening. Before, it could add clicks there, mostly as a mini wave.
+- **Wave Spam sees dead ends.** When a corridor ends in a wall and the only way on is a gap before it, the mod no longer spams you past the gap. It takes the last way out if spamming on in your rhythm leads into the wall.
+
+# v2.7.3
+- **Fixed: portals used as traps.** Some levels put rings of green cube portals around saws that a wave has to steer between (Ashley Wave Trials 2 at 79%). The mod counted turning into a cube there as getting through, and could even move a good click into the next ring. Now such a portal counts as a crash while you're a wave.
+- Fixed: one harmless difference could make the look-ahead slow for the rest of the session. It now also starts fresh in every level.
+
+# v2.7.2
+- **Fixed: sliding along blocks in wave.** The mod didn't know the invisible D blocks that let the wave slide, so it thought you'd die on every such floor and sent early clicks right away. Now they wait until you're past the spike (the one-block tunnel at 19% in Ashley Wave Trials 2). The H, J, S and gravity letter blocks are known now too.
+- **Wave Spam** follows tight corridors that climb or drop, instead of giving up in them.
+- **Ship Straight Fly** keeps the ship level when the click you make would crash.
+
+# v2.7.1
+- **Wave Spam and Ship Straight Fly only step in when you'd crash.** Your clicks go through as you make them for as long as anything could still save you. When waiting longer would kill you, the mod changes the button, and your next click gives it back. Climbing, diving and normal ship flying are left alone.
+- Fixed: Ship Straight Fly was very laggy. Both settings now think for 0.8 ms per tick at most (it was 5 ms).
+- Wave: a hold that "gets through" is now checked for 150 ticks (625 ms) instead of 78. Before, the mod could send a long diagonal hold into a spike just behind that (Ashley Wave Trials 2, 2.85%).
+- Wave: when a delay gets you past one spike and straight into the next, and a few more ticks get you past both, the mod now waits for those (start of Ashley Wave Trials 2).
+- Wave: a fast spam that gets through at your own rhythm stays exactly as you click it.
+- **Shift Fast Spam** is now off by default. **Far Gap Distance** goes up to 150 ticks.
+
+# v2.7.0
+New section **Experimental Settings**. Debug Graph and Verbose Log are there now too.
+
+**The mod plays for you (both off by default)**
+- **Wave Spam:** once you spam in wave, the mod takes over the button for as long as you keep clicking. In a straight part it keeps your own rhythm, perfectly even. Where the way goes up and down, it follows the rhythm the level needs. It clicks earlier or later than you if it has to.
+- **Ship Straight Fly:** once you tap to keep the ship level, the mod holds that height, or the closest one that gets past what's ahead.
+- Stop clicking, or hold the button, and you're back in control.
+
+**Wave**
+- **Shortest Wave Click** (8 ticks, 33 ms): a way out only counts if every click and let-go in it lasts at least this long. In the other modes any click counts, unless you turn on **Shortest Click in Every Mode**.
+- The Buffer Window is the only limit on how long an input can wait. The separate limits of 8, 12 and 24 ticks are gone.
+- **Holding On Wins:** if you'd crash by holding on and a delay gets you clearly further, the mod delays, even if you could still save yourself with a click in time.
+- **Far Gap Distance** (60 ticks): how far ahead a crash may be to delay an input by more than 4 ticks.
+- **Help the First Spam Click:** where only a spam gets through, an early first click waits for the first tick a steady spam can start on.
+- **Shift Fast Spam:** in a fast, tight spam most clicks may move by a few ticks if that gives more room. Turn it off to keep your rhythm.
+
+**Other**
+- **Unsure Delay** (2 ticks): when the look-ahead runs out of time, the mod can still delay an input this much if that looks clearly better.
+- **Log New Cases:** the Geode log gets a short line when something comes up that the rules don't settle, and how it ended.
+- Fixed: the faster look-ahead could switch itself off in wave after a harmless difference.
+- Deaths are now also logged with Verbose Log on.
+
+# v2.5.3
+- The mod no longer counts on a micro click from you to realign. Wave: when it checks how much room your next click has, clicks sooner than 54 ms from now don't count (it was 25 ms). In a spam with a click every 75 ms or faster it stays 25 ms, because there the next click really is coming. In the other modes, a way out only counts if its clicks are at least 17 ms apart (it was 4 ms).
+- Wave: an input that waits for a way through goes one tick past the first tick that works, if the next two are as good and the wait is short, so you don't skim the wall.
+- Wave: a wait of up to 5 ticks is now also used for a smaller gain in room.
+
+# v2.4.1
+- Wave: when a crash is coming within 0.25 seconds, an input can now wait up to 12 ticks instead of 8 for a tick that gets all the way through, for example into a gravity portal.
+
+# v2.4.0
+- The look-ahead is faster, so it runs out of time less often. Most of the hidden player's ticks are now worked out by the mod itself instead of by the game's own code, which gives the same result for less work.
+- The mod keeps comparing some of those ticks with the game's own. If they ever differ, that game mode goes back to the game's code until you restart.
+
+# v2.3.5
+- Fixed: a wave input that waits for the first tick past an edge now takes a later one, up to 4 ticks further, if that one gets through and the first would still crash. At a gravity portal, the mod could let go one tick before the tick that goes in.
+- Wave: also when the crash is further off than 0.25 seconds, an input waits up to 4 ticks if that turns the crash into getting through.
+
+# v2.3.4
+- Fixed: near a portal or spike that's turned at an angle, the look-ahead could pick a tick that is one or two off, so the wave let go just before a gravity portal instead of going into it. The game tests turned objects against your icon's own turned hitbox, and the hidden player's never turned.
+
+# v2.3.3
+- Wave: before an input waits, the look-ahead checks 0.5 seconds ahead whether waiting leads into a dead end, for example behind a portal. If it does and your own timing can still be saved, your timing wins.
+- Fixed: a click that was held to a tick where it changes nothing lost that tick if you let go while it waited, and was sent too late.
+
+# v2.3.2
+More from the separate tests, on levels made up fresh:
+- An orb you only touch no longer counts as fired. In robot, the look-ahead thought a held jump would fire the orb it ran into, and judged the click wrong.
+- Robot: the look-ahead tries letting go all through a jump, so it finds the lower jumps too.
+- Robot and ship: letting go while a press waits no longer turns it into the shortest possible tap in the look-ahead. The release gets its own tick.
+- If the look-ahead runs out of time on a click that fires an orb, it's only moved if the orb would kill you within 0.2 seconds.
+- While a click waits after running out of time, the mod keeps looking at the ticks ahead instead of starting over on each one.
+- Firing an orb always counts as doing something, also if your path stays the same at first (a dash along the floor).
+
+# v2.3.1
+Found by tests written separately from the mod:
+- Your own orbs get their flash back when the mod checks a press on them.
+- The hidden player no longer breaks breakable blocks in your level, or shows the gravity flash of blue pads.
+- Orbs and pads that work more than once (Multi Activate) are now looked ahead as such.
+- A portal could count twice in the look-ahead after it had tried another click. It also mixed up paths that met in one spot with a different robot jump, dash, slope or gravity flip behind them.
+- After a teleport portal, everything at the exit counts on the same tick, as in the game.
+- In all modes but wave, a click the look-ahead calls hopeless gets a second, closer look before the mod delays it.
+
+# v2.3.0
+- The look-ahead now goes through portals. Before, it stopped at the first one and assumed everything behind it was fine, so clicks right before a transition were judged blind. The hidden player now changes game mode, gravity, size and speed, and takes teleport portals and orbs, using the game's own code.
+- It still stops at dual portals, teleports with a random target, and dash orbs that a teleport turns.
+
+# v2.2.1
+- Wave, early clicks into gaps (start of Denouement): the mod now waits for the opening ahead instead of a nearer spot that only looked safer, and it no longer skips the only tick that works because it lasts a little less than usual.
+- If your last few wave inputs needed holding, the mod knows you're clicking early and looks a bit further ahead for a gap. Not in spam.
+
+# v2.2.0
+- Wave: one new rule instead of the old six. The old ones compared how long you'd last with no next click, which is always longest right before the far wall, so in roomy corridors, spam and slow curves they dragged your clicks there. Now a click or release is moved only if that makes your next click easier: when hardly any next click could save you, or when you're a few ticks early for a gap. Everything else goes through as you played it.
+- Orbs: a quick tap a little before an orb now waits until you reach it, instead of being lost on the way. If you keep holding, nothing changes.
+- Ship: letting go is moved only when it would kill you. The tight-gap rule moved releases by a tick or two in narrow tunnels and made them harder.
+- Decisions in wave are much quicker, so there's less chance of a hitch on a click.
+- Debug Graph: in wave, the white ring now shows the mod's real decision, for releases too.
+- The Rhythm Veto (wave) setting is gone. The new rule covers it.
+- New offline test game (`tests/`) that plays the mod's real code.
+
 # v2.1.29
 - Green orb (Nathan's v2.1.28 log: both deaths at the green orb level came from clicking early, before the orb). A held click fires the first orb it runs into (cube, ball, robot, spider). The look-ahead still judged that click "savable" by letting go before the orb and clicking it again at the perfect moment, which you don't do while buffering, so it went through and the orb fired at the wrong moment. Now a press you keep holding into an orb is judged with the orb firing where it would, and only clicks after that count. If it would kill you there, it waits for the first tick that doesn't (the same in the per-tick re-checks and on the Debug Graph). If the look-ahead runs out of time on such a press, it moves only to a tick where it gets through the whole look-ahead on its own, instead of going through at once.
 - Cube-like press decisions get 8 ms instead of 5 ms (one of the two green orb deaths was a time-out).

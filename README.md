@@ -31,12 +31,24 @@ geode build
 | `LevelEditorLayer::playerTookDamage` / `onStopPlaytest` | editor playtests | The hidden player's hazard hit counts as its death; stopping the playtest clears state |
 | `PlayerObject::update` | each tick | Records the physics step size for the hidden player |
 
-The rule: when the button changes, every tick in the buffer window is simulated with the change sent on that tick (and kept) to measure the room it leaves. The change is sent on the earliest tick where no later tick gives more than `(ticks waited + Reaction Time)` extra room and a follow-up search (another input at least Reaction Time later, or a press on any orb-contact tick) survives the whole survival check. Sending now is always checked first: a later tick is only used if it is proven to survive too, and if no tick qualifies the change is sent now (unless sending now is sure to kill you; then the longest-surviving tick is used). This is the wave rule (and ship/spam with the room comparison skipped).
+The rules are described in `src/main.cpp`: `pickWave` (wave), `decideCube` (presses everywhere else), `decideRelease` (letting go in ship and robot) and `decideDashRelease`. `src/sim.hpp` runs the hidden player: it is saved with `PlayerObject::saveToCheckpoint` on every simulated tick and restored with `loadFromCheckpoint`, and paths that reach the same state (tick, position, speed, mode, button, orbs used) are searched once.
 
-Cube, ball, UFO, robot, spider and swing only check "now": a tap, then holding, then follow-up inputs on any later tick. If none survives, the change is checked again on each following tick and sent once one survives, once waiting stops helping (you'd die sooner than before), or when the buffer window ends. These re-checks share Max Look-ahead Time per frame.
+## Offline tests
+`tests/play.cpp` compiles the real `src/main.cpp` against a small stand-in for GD (`tests/stub`) and plays made-up wave, cube and ship levels with a made-up player who clicks a bit off and reacts late. It prints how often the player gets through with the mod off and on, and how much the mod stepped in.
+```sh
+g++ -O2 -std=c++23 -fno-access-control -DPIB_OFFLINE -Itests/stub -Isrc tests/play.cpp -o play
+./play 100 24        # 100 attempts per level, Buffer Window 24
+```
+It is for comparing rules with each other.
 
-With Fast Look-ahead on (the default), the hidden player is saved with `PlayerObject::saveToCheckpoint` on every simulated tick and restored with `loadFromCheckpoint`, so candidates and follow-ups start from their own tick. Each state (tick, position, y velocity, mode, ground/buffer flags, button, orbs used) is hashed; a path that reaches a state already searched reuses its result instead of simulating on. Follow-ups that die no later are dropped, the rest are searched best first with backtracking until one survives or time runs out. Debug Log replays each fast result without snapshots and warns on a mismatch.
+`tests/check.cpp` tests whether the mod does the right thing: every mode, portal, orb, pad, dash orb and slope, taps, holds, spam, respawns and running out of look-ahead time. What is right comes from the game and the design rules, not from the mod. Whoever writes the mod's code does not change these tests.
+```sh
+g++ -O2 -w -std=c++23 -fno-access-control -DPIB_OFFLINE -Itests/stub -Isrc tests/check.cpp -o check
+./check                                    # all of them, about 8 minutes
+./check "ship: " -v                        # the ones with that in their name, every failure printed
+./check "ball: teleport" -log "press 94"   # what the mod notes in those runs
+```
+The stand-in's physics was decoded from GD 2.2091 and compared with 13,703 logged moves. Collisions and spider jumps have not been compared with the real game, and moving objects are not tested.
 
 ## Notes and limitations
-- **Not compiled or tested in-game yet.** Function signatures were checked against the Geode v6.1.0 headers and the 2.2091 bindings, but run the CI build and test on a few levels first.
 - The mod changes when your inputs reach the game. Treat it as a practice and learning tool, and turn it off for runs you plan to submit or show as legit.
