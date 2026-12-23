@@ -411,6 +411,8 @@ int main(int argc, char** argv) {
     for (auto& [k, v] : g_kinds) std::printf("%-28s %6d times\n", k.c_str(), v);
     if (!g_moved.empty()) std::printf("\nclicks changed in flights that get through as played\n");
     for (auto& [k, v] : g_moved) std::printf("%-52s %6d of %d\n", k.c_str(), v.first, v.second);
+    if (!g_costs.empty()) std::printf("\n%-52s %8s %10s %9s\n", "most look-ahead time, in ms", "a tick", "four", "a second");
+    for (auto& [k, v] : g_costs) std::printf("%-52s %8.2f %10.2f %9.1f\n", k.c_str(), v.tick, v.frame, v.second);
     if (!g_shares.empty()) std::printf("\n%-52s %6s %8s %12s %10s %6s\n", "players who get through", "runs", "no mod", "without it", "with it", "lost");
     for (auto& [k, v] : g_shares) std::printf("%-52s %6d %7.1f%% %11.1f%% %9.1f%% %6d\n", k.c_str(), v.runs, 100.0 * v.none / v.runs, 100.0 * v.without / v.runs, 100.0 * v.with / v.runs, v.lost);
     std::printf("\nTOTAL: %d passed, %d failed (%lld inputs judged by the oracle, %lld of them held back; %lld saves missed because the look-ahead ran out of time; %lld presses only saved by letting go before an orb, not judged; %lld checks)\n", pass, failed, decided, held, late, orb, checks);
