@@ -410,15 +410,16 @@ inline void addTests() {
         ++st.checks; if (!saved) { ++st.failed; st.why.push_back("nobody hits the saw: this tests nothing"); }
     });
     // The first click of a spam comes early, the rest is on the beat (question 5): wait if that fixes it.
-    for (float speed : {0.7f, 0.9f, 1.1f, 1.3f, 1.6f}) for (int beat : {4, 6, 8, 12})
-        add("interview, wave spam entry: every " + std::to_string(beat) + " ticks, speed " + std::format("{}", speed), [=](CaseResult& st) {
+    // Also when you just flew the same spot, first cleanly and then a bit earlier each time: knowing that must not hurt.
+    for (bool again : {false, true}) for (float speed : {0.7f, 0.9f, 1.1f, 1.3f, 1.6f}) for (int beat : {4, 6, 8, 12})
+        add(std::string("interview, wave spam entry") + (again ? ", try after try" : "") + ": every " + std::to_string(beat) + " ticks, speed " + std::format("{}", speed), [=](CaseResult& st) {
             Level l = begin("spam entry", Mode::Wave, speed); l.free = true; l.floorY = 90; l.y = 500; float s = xStep(speed);
             int const start = 40, beats = 14, end = start + beat * beats; l.ticks = end + 1;
             // A flat corridor just wide enough to go up and down in, 2.5 ticks to spare each way.
             float low = l.y - start * s, high = low + beat * s;
             for (float x = (start + 1) * s; x < (end + 20) * s; x += 10) for (float side : {-1.f, 1.f})
                 l.objs.push_back({Type::Hazard, x + 10, (side < 0 ? low : high) + side * (5 + 2.5f * s + 30), 10, 60, 8});
-            Oracle o(l); Tester k(l, 16, st); int saved = 0;
+            Oracle o(l); Tester k(l, 16, st); k.remember = again; forget(); int saved = 0;
             for (int early = 0; early <= 4; ++early) {
                 auto clicks = [&](int first) { std::vector<Click> c{{first, true}}; for (int i = 1; i < beats; ++i) c.push_back({start + beat * i, i % 2 == 0}); return c; };
                 auto lives = [&](int first) { o.replay(clicks(first), l.ticks); return !o.w.dead(); };
